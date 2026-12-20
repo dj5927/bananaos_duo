@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import urllib.request
 from pathlib import Path
+from duo_boot_fat import assert_duo_boot_fat
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,6 +30,7 @@ def main():
     subprocess.run(['git', '-C', str(ROOT), 'diff', '--cached', '--exit-code', '--quiet'], check=True)
     port_commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
     pins = json.loads((ROOT/'sources.json').read_text())
+    assert_duo_boot_fat(args.images/'banana-duolite.img')
     # External toolchain legal-info contains the SDK binary. Collect matching
     # GCC runtime/glibc sources too, from Bootlin's pinned source archive.
     runtime = ROOT/'build/toolchain-runtime'
