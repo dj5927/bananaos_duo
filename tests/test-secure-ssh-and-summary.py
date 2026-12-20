@@ -49,10 +49,10 @@ test "$1" = -s
     write('data/banana/ssh/authorized_keys', key)
     assert ssh('up').returncode == 0
     lines = (home/'calls').read_text().splitlines()
-    assert len(lines) == 2 and lines[1].startswith('daemon -s -r ')
+    assert len(lines) == 2 and lines[1].startswith('daemon -s -G root -T 5 -r ')
     assert (home/'run/banana/ssh/authorized_keys').read_text() == key
     assert (home/'run/banana/ssh/authorized_keys').stat().st_mode & 0o777 == 0o600
-    assert ssh('down').returncode == 0 and not (home/'run/banana/ssh/authorized_keys').exists()
+    assert ssh('down').returncode == 0 and not (home/'run/banana/dropbear.pid').exists()
     assert (home/'data/banana/ssh/authorized_keys').read_text() == key
     assert ssh('up').returncode == 0
     assert len((home/'calls').read_text().splitlines()) == 3

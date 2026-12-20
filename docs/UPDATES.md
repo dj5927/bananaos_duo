@@ -49,3 +49,5 @@ The check reads the active SD slot only. It compares the kernel, device tree and
 For a hardware-tested release, publish the tested image and update package with their corresponding source commit, `release-manifest.json` and checksums. An `installed-verification.json` asset records the on-device comparison when provided. The full fresh-card image contains the same kernel, DTB and read-only root payload; games, saves, network credentials and the previous recovery slot are separate from this comparison.
 
 The tag workflow preserves already-published verified assets. A later rebuild must not replace them: build timestamps can change archive and image hashes even when the source revision is the same.
+
+The alpha.63 package supports the alpha.62 SD trial through its existing A/B updater. The inactive system slot is replaced; Android internal storage, ROMs, saves and settings are not written by this update.

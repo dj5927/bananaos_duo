@@ -186,7 +186,7 @@ assert power['poweroff_after_sleep_minutes'] == '30'
 assert config('etc/banana/settings.conf')['nds_emulator'] == 'bananads'
 assert config('etc/banana/settings.conf')['ssh'] == 'off'
 ssh = cat('usr/libexec/banana/ssh')
-assert b'dropbear -s -r ' in ssh and b'SSH not started: add a public key' in ssh
+assert b'set -- -s' in ssh and b'set-password)' in ssh and b'SSH not started: set a password or install a public key first.' in ssh
 assert config('etc/banana/settings.conf')['bluetooth'] == 'off'
 assert b'blacklist hci_uart' in cat('etc/modprobe.d/duolite-bluetooth.conf')
 assert cat('lib/firmware/qca/cmbtfw13.tlv')

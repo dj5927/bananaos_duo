@@ -1,37 +1,111 @@
 #!/bin/sh
-# Public-key-only administrative SSH. The data card may be exFAT, so
-# authorized_keys is copied to root's private tmpfs directory.
+export LANG=C.UTF-8 LC_CTYPE=C.UTF-8
+# SSH and SFTP. Off by default. Root password login is opt-in.
+# Only a salted password hash persists; /etc/shadow stays read-only on disk.
 set -eu
+umask 077
 D=/data/banana/ssh
 R=/run/banana/ssh
-P=/run/banana/dropbear.pid
+HASH=$D/password.hash
+PID=/run/banana/dropbear.pid
+# the pid file's dropbear still running: a pid file left by one that died (killed, crashed) can name another program by
+# now, which was taken for the server (SSH not started again) and killed at the next change
 running() {
-    [ -r "$P" ] || return 1
-    IFS= read -r pid < "$P" || [ -n "${pid:-}" ] || return 1
-    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$pid" -gt 1 ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = dropbear ]
+    _p=$(cat $PID 2>/dev/null)
+    case $_p in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_p" -gt 1 ] && [ "$(cat /proc/$_p/comm 2>/dev/null)" = dropbear ]
 }
-case "${1:-}" in
-up)
-    if ! grep -qE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[[:space:]]+[A-Za-z0-9+/]{20,}={0,2}([[:space:]]|$)' "$D/authorized_keys" 2>/dev/null; then
-        echo 'SSH not started: add a public key to banana/ssh/authorized_keys' >&2
-        exit 1
+key_dir() {
+    [ ! -L /data/banana ] || return 1
+    [ -d /data/banana ] || { [ ! -e /data/banana ] && mkdir /data/banana; } || return 1
+    [ ! -L "$D" ] || return 1
+    [ -d "$D" ] || { [ ! -e "$D" ] && mkdir "$D"; } || return 1
+    [ -d "$D" ] && [ ! -L "$D" ] && [ ! -L "$D/authorized_keys" ] && [ ! -L "$D/host_key_ed25519" ] &&
+        [ ! -L "$HASH" ] && [ ! -L "$HASH.new" ]
+}
+valid_hash() {
+    printf '%s\n' "$1" | grep -Eq '^\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}$'
+}
+has_public_key() {
+    grep -qE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[[:space:]]+[A-Za-z0-9+/]{20,}={0,2}([[:space:]]|$)' "$D/authorized_keys" 2>/dev/null
+}
+configured_on() {
+    [ "$(sed -n 's/^[[:space:]]*ssh[[:space:]]*=[[:space:]]*//p' /data/banana/settings.conf 2>/dev/null | tail -n 1 | tr -d ' \r\t')" = on ]
+}
+drop_shadow() {
+    if [ -e "$R/shadow-mounted" ]; then
+        umount /etc/shadow || return 1
+        rm -f "$R/shadow-mounted" "$R/shadow"
     fi
-    umask 077
+}
+down() {
+    if running; then kill "$(cat "$PID")" 2>/dev/null || true; fi
+    rm -f "$PID"
+    drop_shadow
+}
+up() {
+    running && return 0
+    key_dir || return 1
+    [ ! -L "$R" ] || return 1
     mkdir -p "$R"
     chmod 700 "$R"
-    tmp=$(mktemp "$R/authorized_keys.XXXXXX")
-    trap 'rm -f "$tmp"' EXIT
-    cp "$D/authorized_keys" "$tmp"
-    chmod 600 "$tmp"
-    mv -f "$tmp" "$R/authorized_keys"
-    running && exit 0
-    [ -s "$D/host_key_ed25519" ] || dropbearkey -t ed25519 -f "$D/host_key_ed25519" >/dev/null 2>&1 || exit 1
-    dropbear -s -r "$D/host_key_ed25519" -P "$P"
+    drop_shadow
+    [ -f "$D/authorized_keys" ] || printf '# public keys (one per line) that may log in as root over SSH\n' > "$D/authorized_keys"
+    cp "$D/authorized_keys" "$R/authorized_keys"
+    chmod 600 "$R/authorized_keys"
+    # Invalid or missing password hashes leave password authentication disabled.
+    hash=
+    if [ -s "$HASH" ]; then hash=$(cat "$HASH"); fi
+    if ! valid_hash "$hash" && ! has_public_key; then
+        echo 'SSH not started: set a password or install a public key first.' >&2
+        return 1
+    fi
+    [ -s "$D/host_key_ed25519" ] || dropbearkey -t ed25519 -f "$D/host_key_ed25519" >/dev/null 2>&1 || return 1
+    set -- -s
+    if valid_hash "$hash"; then
+        { printf '%s\n' "$hash"; cat /etc/shadow; } |
+            awk 'BEGIN{FS=OFS=":"} NR==1{h=$0;next} $1=="root"{$2=h;found=1} {print} END{if(!found)exit 1}' > "$R/shadow"
+        chmod 600 "$R/shadow"
+        if ! mount --bind "$R/shadow" /etc/shadow; then
+            rm -f "$R/shadow"
+            return 1
+        fi
+        : > "$R/shadow-mounted"
+        set --
+    fi
+    # Never allow empty passwords. Restrict accounts to root.
+    if ! dropbear "$@" -G root -T 5 -r "$D/host_key_ed25519" -P "$PID"; then
+        drop_shadow
+        return 1
+    fi
+}
+restart_if_on() {
+    if running || configured_on; then down; up; fi
+}
+case ${1:-} in
+up) up ;;
+down) down ;;
+set-password)
+    # stdin only; do not persist or pass plaintext through argv.
+    IFS= read -r password || exit 2
+    export LC_ALL=C
+    [ "${#password}" -ge 8 ] && [ "${#password}" -le 63 ] || exit 2
+    printf '%s' "$password" | grep -Eq '^[ -~]+$' || exit 2
+    hash=$(printf '%s\n' "$password" | mkpasswd -m sha512 -P 0) || exit 1
+    unset password
+    valid_hash "$hash" || exit 1
+    key_dir || exit 1
+    printf '%s\n' "$hash" > "$HASH.new"
+    mv -f "$HASH.new" "$HASH"
+    sync
+    restart_if_on
     ;;
-down)
-    if running; then kill "$pid" 2>/dev/null || :; fi
-    rm -f "$P" "$R/authorized_keys"
+clear-password)
+    [ ! -L /data/banana ] && [ ! -L "$D" ] || exit 1
+    rm -f "$HASH" "$HASH.new"
+    sync
+    if has_public_key; then restart_if_on; else down; fi
     ;;
-*) echo 'usage: ssh up|down' >&2; exit 2 ;;
+*) echo "usage: ssh up|down|set-password|clear-password" >&2; exit 1 ;;
 esac
+exit 0

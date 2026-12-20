@@ -12,7 +12,7 @@ Download the `.img.gz` from [Releases](https://github.com/rzrbld/bananaos_duo/re
 
 This fork's Windows SD trial requires a device with working external SD boot. It never installs or modifies Android's bootloader or internal storage. See [Windows SD setup (Korean)](docs/INSTALL-WINDOWS-KO.md).
 
-SSH is off by default and accepts only configured public keys. Add the public key to the data partition at `banana/ssh/authorized_keys`, then enable SSH in Settings. No shared password is available.
+SSH is off by default. In Settings → Network → File sharing → SSH password, set your own password, then enable SSH. Public keys in `banana/ssh/authorized_keys` remain supported; SSH key only removes the password. There is no shared default password.
 
 ## Updates and recovery
 
