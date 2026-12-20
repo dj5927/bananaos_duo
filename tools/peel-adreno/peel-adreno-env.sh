@@ -31,9 +31,11 @@ peel_duo_adreno_env() {
     # Retain the user's explicit opt-out, and don't allow the skip-draw mode in the initial port.
     case "${AZAHAR_GL_ASYNC_SHADERS-}" in 0) ;; *) export AZAHAR_GL_ASYNC_SHADERS=2 ;; esac
     export PEEL_GL_SHADER_AHEAD="${PEEL_GL_SHADER_AHEAD:-1}"
-    # Do not re-use compiled GL blobs written by a different Mesa driver.
+    # Keep Mesa's disk cache on the data card, not implicit XDG/HOME.
+    # The stock launcher sets an absolute state/mesa; also handle direct starts.
     case "${MESA_SHADER_CACHE_DIR-}" in
-        ""|*/duolite-freedreno|*/duolite-freedreno/) ;;
-        *) export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR%/}/duolite-freedreno" ;;
+        /*/duolite-freedreno|/*/duolite-freedreno/) ;;
+        /*) export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR%/}/duolite-freedreno" ;;
+        *) export MESA_SHADER_CACHE_DIR="/data/peel/mesa/duolite-freedreno" ;;
     esac
 }

@@ -20,4 +20,14 @@ set -eu
     [ "${LD_LIBRARY_PATH-unset}" = unset ]
     [ "$AZAHAR_GL_ASYNC_SHADERS" = 0 ] && [ "$PEEL_GL_SHADER_AHEAD" = 0 ]
 )
+(
+    unset MESA_SHADER_CACHE_DIR
+    peel_duo_adreno_env duolite /opt/app/runtime/mesa
+    [ "$MESA_SHADER_CACHE_DIR" = /data/peel/mesa/duolite-freedreno ]
+    peel_duo_adreno_env duolite /opt/app/runtime/mesa
+    [ "$MESA_SHADER_CACHE_DIR" = /data/peel/mesa/duolite-freedreno ]
+    export MESA_SHADER_CACHE_DIR=relative-cache
+    peel_duo_adreno_env duolite /opt/app/runtime/mesa
+    [ "$MESA_SHADER_CACHE_DIR" = /data/peel/mesa/duolite-freedreno ]
+)
 printf 'Duo board gate, bundled-driver isolation, async shader defaults and explicit opt-out passed\n'
