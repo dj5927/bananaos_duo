@@ -1,0 +1,3 @@
+# PortMaster first-run fixtures use stat -c with names, byte counts and mtimes.
+CONFIG_STAT=y
+CONFIG_FEATURE_STAT_FORMAT=y
