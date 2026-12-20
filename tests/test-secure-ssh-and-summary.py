@@ -35,26 +35,33 @@ printf 'daemon %s\\n' "$*" >> "$DAEMON_LOG"
 test "$1" = -s
 """, True)
     write('bin/pidof', '#!/bin/sh\nexit 1\n', True)
-    write('ssh.sh', SSH.read_text().replace('/data/banana/ssh', str(home/'data/banana/ssh'))
+    # The wrapper checks the parent path as well as its SSH subdirectory.
+    # Redirect both so a host without /data (CI) uses only the fixture.
+    write('ssh.sh', SSH.read_text().replace('/data/banana', str(home/'data/banana'))
           .replace('/run/banana', str(home/'run/banana')))
 
-    def ssh(arg):
-        return subprocess.run(['sh', str(home/'ssh.sh'), arg], env=env, capture_output=True)
+    def ssh(arg, expected=0):
+        result = subprocess.run(['sh', str(home/'ssh.sh'), arg], env=env, capture_output=True, text=True)
+        assert result.returncode == expected, (arg, result.returncode, result.stdout, result.stderr)
+        return result
 
-    assert ssh('up').returncode == 1 and not (home/'calls').exists()
+    ssh('up', expected=1)
+    assert not (home/'calls').exists()
     write('data/banana/ssh/authorized_keys', '# comment only\nssh-ed25519 !!invalid!!\n')
-    assert ssh('up').returncode == 1 and not (home/'calls').exists()
+    ssh('up', expected=1)
+    assert not (home/'calls').exists()
     # Syntactic key fixture; the Dropbear integration exercises real authentication.
     key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICWczgo729k001 pretend-public-key\n'
     write('data/banana/ssh/authorized_keys', key)
-    assert ssh('up').returncode == 0
+    ssh('up')
     lines = (home/'calls').read_text().splitlines()
     assert len(lines) == 2 and lines[1].startswith('daemon -s -G root -T 5 -r ')
     assert (home/'run/banana/ssh/authorized_keys').read_text() == key
     assert (home/'run/banana/ssh/authorized_keys').stat().st_mode & 0o777 == 0o600
-    assert ssh('down').returncode == 0 and not (home/'run/banana/dropbear.pid').exists()
+    ssh('down')
+    assert not (home/'run/banana/dropbear.pid').exists()
     assert (home/'data/banana/ssh/authorized_keys').read_text() == key
-    assert ssh('up').returncode == 0
+    ssh('up')
     assert len((home/'calls').read_text().splitlines()) == 3
     assert not (home/'run/banana/ssh/authorized_keys.XXXXXX').exists()
 
