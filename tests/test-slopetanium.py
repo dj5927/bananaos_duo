@@ -49,7 +49,7 @@ class Integration(unittest.TestCase):
         self.assertIn('SLOP_SELF_APPS_DIR=',helper)
         self.assertNotIn('ln -s',helper)
         self.assertIn('slopetanium-seed',helper)
-        conf=(ROOT/'build/source/system/rootfs/etc/banana/systems.conf').read_text()
+        conf=Path(os.environ.get('DUO_TEST_SYSTEMS_CONF', str(ROOT/'build/source/system/rootfs/etc/banana/systems.conf'))).read_text()
         self.assertIn('[slopetanium]',conf)
         self.assertNotIn('[rocknixdsstore]',conf)
 
