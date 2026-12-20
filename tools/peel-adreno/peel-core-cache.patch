@@ -1,0 +1,26 @@
+diff --git a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
+--- a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
+@@ -6,6 +6,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <cstdlib>
+ #include <cstring>
+ #if defined(__linux__) && !defined(HAVE_LIBRETRO_VFS)
+ #include <fcntl.h>
+@@ -735,6 +736,14 @@ std::string ShaderDiskCache::GetTransferableDir() const {
+ }
+ 
+ std::string ShaderDiskCache::GetPrecompiledDir() const {
++    // Keep GL program binaries from the Duo's Freedreno build separate from the
++    // original Peel Mesa build. Raw PICA/transferable shaders are unchanged.
++    static const bool duolite_freedreno = [] {
++        const char* value = std::getenv("PEEL_DUOLITE_FREEDRENO");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    if (duolite_freedreno)
++        return GetBaseDir() + DIR_SEP "precompiled-duolite-freedreno";
+     return GetBaseDir() + DIR_SEP "precompiled";
+ }
+ 

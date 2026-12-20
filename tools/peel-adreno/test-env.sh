@@ -10,7 +10,7 @@ set -eu
     [ "${GBM_BACKENDS_PATH-unset}" = unset ] && [ "${PAN_GLTHREAD_SAFE-unset}" = unset ]
     [ "${PAN_JM_OVERLAP-unset}" = unset ]
     [ "$AZAHAR_GL_ASYNC_SHADERS" = 2 ] && [ "$PEEL_GL_SHADER_AHEAD" = 1 ]
-    [ "$MESA_SHADER_CACHE_DIR" = /data/peel/shaders/duolite-freedreno ] && [ "$PEEL_MENU_TRIM" = 0 ]
+    [ "$MESA_SHADER_CACHE_DIR" = /data/peel/shaders/duolite-freedreno ] && [ "$PEEL_MENU_TRIM" = 0 ] && [ "$PEEL_DUOLITE_FREEDRENO" = 1 ]
 )
 (
     export LD_LIBRARY_PATH=/opt/app/runtime/mesa AZAHAR_GL_ASYNC_SHADERS=0 PEEL_GL_SHADER_AHEAD=0

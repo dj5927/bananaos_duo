@@ -26,7 +26,7 @@ peel_duo_adreno_env() {
     unset GBM_BACKENDS_PATH
     unset PAN_GLTHREAD_ASYNC_FENCE PAN_GLTHREAD_KEEP_RANGE PAN_BO_KEEP_MAP PAN_BO_CACHE_NO_LABEL
     unset PAN_GLTHREAD_SAFE PAN_JM_OVERLAP
-    export PEEL_MENU_TRIM=0
+    export PEEL_MENU_TRIM=0 PEEL_DUOLITE_FREEDRENO=1
     # Shared-context compilation and looking ahead in the game's draw list are CORE features.
     # Retain the user's explicit opt-out, and don't allow the skip-draw mode in the initial port.
     case "${AZAHAR_GL_ASYNC_SHADERS-}" in 0) ;; *) export AZAHAR_GL_ASYNC_SHADERS=2 ;; esac
