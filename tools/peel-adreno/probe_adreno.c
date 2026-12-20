@@ -9,6 +9,7 @@
 #include <drm_fourcc.h>
 #include <xf86drmMode.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -44,22 +45,45 @@ static int panel_bo(struct gbm_device *gbm,EGLDisplay d,const struct duo_blit *b
     PFNEGLCREATEIMAGEKHRPROC create=(PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
     PFNEGLDESTROYIMAGEKHRPROC destroy=(PFNEGLDESTROYIMAGEKHRPROC)eglGetProcAddress("eglDestroyImageKHR");
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC bind=(PFNGLEGLIMAGETARGETTEXTURE2DOESPROC)eglGetProcAddress("glEGLImageTargetTexture2DOES");
-    if(!bo || !create || !destroy || !bind) goto out;
+    if(!bo || !create || !destroy || !bind || gbm_bo_get_plane_count(bo)!=1) goto out;
     uint64_t mod=gbm_bo_get_modifier(bo);
     if(mod!=DRM_FORMAT_MOD_LINEAR && mod!=DRM_FORMAT_MOD_INVALID) goto out;
     fd=gbm_bo_get_fd(bo);
     if(fd<0) goto out;
     const EGLint attr[]={EGL_WIDTH,w,EGL_HEIGHT,h,EGL_LINUX_DRM_FOURCC_EXT,DRM_FORMAT_XRGB8888,
         EGL_DMA_BUF_PLANE0_FD_EXT,fd,EGL_DMA_BUF_PLANE0_PITCH_EXT,(EGLint)gbm_bo_get_stride(bo),
-        EGL_DMA_BUF_PLANE0_OFFSET_EXT,0,EGL_NONE};
+        EGL_DMA_BUF_PLANE0_OFFSET_EXT,(EGLint)gbm_bo_get_offset(bo,0),EGL_NONE};
     image=create(d,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,NULL,attr);
     if(image==EGL_NO_IMAGE_KHR) goto out;
     glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex); bind(GL_TEXTURE_2D,image);
     glGenFramebuffers(1,&fbo); glBindFramebuffer(GL_FRAMEBUFFER,fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex,0);
     ok=duo_blit_draw(blit,input,4,4,(struct duo_rect){0,row,4,2},fbo,w,h,p->turn);
-    if(ok) { unsigned char pixel[4]={0}; glReadPixels(w/2,h/2,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
-             ok=glGetError()==GL_NO_ERROR && pixel[0]==(row?255:0) && pixel[1]==(row?0:255) && pixel[2]==0; }
+    if(ok) {
+        struct duo_rect fit;
+        ok=duo_fit(4,2,w,h,p->turn,&fit);
+        if(ok) {
+            int x=fit.x+fit.w/4,y=fit.y+fit.h/4;
+            unsigned char high[4]={0},low[4]={0};
+            glReadPixels(x,h-1-y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,high);
+            glReadPixels(x,y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,low);
+            /* The lower crop tests varying Y; the rotated upper crop varies its source X. */
+            uint32_t hval=(uint32_t)high[0]<<16 | (uint32_t)high[1]<<8 | high[2];
+            uint32_t lval=(uint32_t)low[0]<<16 | (uint32_t)low[1]<<8 | low[2];
+            uint32_t stride=0; void *token=NULL;
+            const unsigned char *mapped=gbm_bo_map(bo,0,0,(uint32_t)w,(uint32_t)h,GBM_BO_TRANSFER_READ,&stride,&token);
+            ok=glGetError()==GL_NO_ERROR && hval!=lval && mapped && stride>=(uint32_t)w*4;
+            if(ok) {
+                uint32_t native;
+                memcpy(&native,mapped+(size_t)y*stride+(size_t)x*4,4);
+                native&=0xffffff;
+                const char *order=native==hval?"logical-top-first":native==lval?"logical-bottom-first":"unknown";
+                printf("%s: scanout row order=%s\n",p->name,order);
+                ok=native==hval || native==lval;
+            }
+            if(mapped) gbm_bo_unmap(bo,token);
+        }
+    }
 out:
     printf("%s %dx%d rotation=%d: GBM/dma-buf/GLES=%s\n",p->name,w,h,p->turn,ok?"pass":"fail");
     if(fbo) glDeleteFramebuffers(1,&fbo);
@@ -104,7 +128,12 @@ int main(int argc,char **argv) {
     if(!eglMakeCurrent(d,EGL_NO_SURFACE,EGL_NO_SURFACE,ctx) || !glIsProgram(blit.program)) goto out;
     glGenVertexArrays(1,&blit.vao);
     unsigned char pixels[64];
-    for(int i=0;i<16;i++) { pixels[i*4]=i>=8?255:0; pixels[i*4+1]=i<8?255:0; pixels[i*4+2]=0; pixels[i*4+3]=255; }
+    for(int i=0;i<16;i++) {
+        pixels[i*4]=(i>=8 && (i%4)<2)?255:0;
+        pixels[i*4+1]=(i<4)?255:0;
+        pixels[i*4+2]=(i>=12)?60:0;
+        pixels[i*4+3]=255;
+    }
     glGenTextures(1,&input); glBindTexture(GL_TEXTURE_2D,input);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,4,4,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
