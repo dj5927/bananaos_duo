@@ -6,9 +6,7 @@ import sys
 
 root = Path(sys.argv[1]).resolve()
 required = [
-    'usr/libexec/banana/run-slopetanium', 'usr/libexec/banana/slopetanium-seed',
-    'usr/libexec/banana/slopetanium-portmaster-bootstrap',
-    'usr/share/slopetanium/seed.zip', 'usr/share/slopetanium/seed-version',
+    'usr/libexec/banana/portmaster-bootstrap',
     'usr/bin/qrtr-ns', 'usr/bin/tqftpserv', 'usr/bin/rmtfs',
     'usr/sbin/wpa_supplicant', 'usr/sbin/wpa_cli', 'usr/sbin/dropbear',
     'usr/bin/dropbearkey', 'usr/share/udhcpc/default.script',
@@ -26,6 +24,16 @@ required = [
     'lib/firmware/qcom/sm6125/wlanmdsp.mbn',
 ]
 errors = []
+for rel in ['usr/libexec/banana/run-slopetanium', 'usr/libexec/banana/slopetanium-seed',
+            'usr/libexec/banana/slopetanium-portmaster-bootstrap', 'usr/share/slopetanium/seed.zip',
+            'usr/share/banana/apps/slopetanium/Slopetanium.app']:
+    if (root / rel).exists() or (root / rel).is_symlink():
+        errors.append('Bundled Slopetanium must not ship: ' + rel)
+systems = (root / 'etc/banana/systems.conf').read_text()
+if '[ports]' not in systems or '[storeapps]' not in systems or '[slopetanium]' in systems:
+    errors.append('Ports/apps menu registration mismatch')
+if 'portmaster-bootstrap --register' not in (root/'etc/init.d/rcS').read_text():
+    errors.append('Boot-time PortMaster registration missing')
 for rel in required:
     p = root / rel
     if not p.is_file() or p.stat().st_size == 0:
@@ -47,7 +55,7 @@ for service in ['tqftpserv', 'rmtfs']:
         errors.append('Missing supervised service: ' + service)
 for rel in ['etc/init.d/rcS', 'usr/libexec/banana/duolite-service',
             'usr/libexec/banana/duolite-log-watch', 'usr/libexec/banana/duolite-early-log', 'usr/libexec/banana/duolite-import-network',
-            'usr/libexec/banana/duolite-support-summary']:
+            'usr/libexec/banana/duolite-support-summary', 'usr/libexec/banana/portmaster-bootstrap']:
     if not os.access(root / rel, os.X_OK):
         errors.append('Not executable: ' + rel)
 if errors:

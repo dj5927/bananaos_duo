@@ -17,9 +17,9 @@ Lite. Read [docs/README.md](docs/README.md), especially
   platform integration in OS helpers/profiles. Preserve user RetroArch settings.
   An app fork is a separate, explicit project decision, with its own repository,
   source changes and update feed; never silently patch installed app binaries.
-- Slopetanium is a home-menu app and independently writable/updatable. Ports go
-  through PortMaster and the Ports shelf; native apps get home-menu tiles. App
-  code stays in the app's own repository and release ZIP.
+- Duo Lite registers PortMaster under Ports. The bundled Slopetanium app is
+  removed; legacy user data and native app tiles stay intact. App code stays
+  in the app's own repository and release ZIP.
 - Preserve the supplied OpenABL directory byte-for-byte. System updates operate
   on the SD card's inactive A/B slot, never Android or the internal bootloader.
 - Preserve the quiet fan policy and its emergency override. Optional rumble

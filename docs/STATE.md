@@ -20,6 +20,15 @@ The GBA DS fork checkout is `work/gba-ds-duo/`; Slopetanium is a separate siblin
 repository. Paths and private device connection details belong to the workspace,
 not public deployment configuration.
 
+## Current fork handoff: direct PortMaster (source candidate)
+
+On Duo Lite, Ports now receives a default PortMaster entry after DATA mounts, with
+official checksum-verified first-run setup and a user-supplied official ZIP
+offline option. The bundled Slopetanium app is removed; existing Slopetanium data,
+ports, launcher files and saves are not removed or overwritten by an update.
+See [PORTMASTER.md](PORTMASTER.md). The snapshot and reports below describe
+earlier upstream builds; no target-device or OTA result is implied for this change.
+
 ## Recent verified findings
 
 - Alpha61 fixes a proven video-buffer capacity/fragmentation failure. The 32 MiB

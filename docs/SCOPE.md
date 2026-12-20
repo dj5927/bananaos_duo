@@ -18,12 +18,12 @@ Preserve these boundaries:
 - The OS supplies libraries, device profiles and launch helpers. A game or port
   failing is not permission to edit its files or updater. Diagnose timing,
   renderer selection, CPU instructions, dependencies and paths at the proper layer.
-- PortMaster remains vanilla. Slopetanium selects packages and delegates ports
-  to it. Native apps come from each application's own release assets.
+- PortMaster remains vanilla. Its default entry is under Ports, with a verified
+  first-run install. Native apps keep their individual existing launcher routes.
 - When an upstream app actually needs a source fix, maintain it transparently in
   its own fork and update feed. GBA DS is an explicitly authorized example.
-- Firmware seeds missing app installations. It must not overwrite a separately
-  updated Slopetanium or user settings on every boot or OS update.
+- Firmware registers a missing PortMaster shortcut without overwriting any existing
+  launcher, PortMaster, legacy Slopetanium data or other user settings.
 - Keep the original menu design and behavior. UI extensions must use each
   panel's logical dimensions and preserve both layers of the theme background.
 - Resume after timed power-off is emulator save-state based. Do not describe it

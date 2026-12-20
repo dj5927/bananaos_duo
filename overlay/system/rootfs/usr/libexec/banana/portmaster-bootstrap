@@ -1,0 +1,183 @@
+#!/usr/bin/python3
+"""Register the Duo Lite Ports entry and install the official package only on launch."""
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import signal
+import stat
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+URL = 'https://github.com/PortsMaster/PortMaster-GUI/releases/download/2026.10.03-1041/PortMaster.zip'
+SHA256 = '6e4fa938c39efdb9237aa9973b3ce3f318242ada171f26cd72511b09e393fdf2'
+SHORTCUT = '#!/bin/sh\nexec /usr/libexec/banana/portmaster-bootstrap --launch\n'
+DATA = Path('/data')
+PORTS = DATA / 'roms/ports'
+LOCK = Path('/run/banana/portmaster-bootstrap.lock')
+MAX_ZIP = 32 * (1 << 20)
+
+
+def register(ports):
+    """Create only the missing shortcut; never open an existing file for writing."""
+    ports.mkdir(parents=True, exist_ok=True)
+    link = ports / 'PortMaster.sh'
+    try:
+        with link.open('x', encoding='ascii', newline='\n') as f:
+            f.write(SHORTCUT)
+    except FileExistsError:
+        return False
+    link.chmod(0o755)
+    return True
+
+
+def usable(path):
+    return all((path / name).is_file() for name in ('harbourmaster', 'PortMaster.sh', 'control.txt'))
+
+
+def verified_copy(source, snapshot):
+    sha = hashlib.sha256()
+    total = 0
+    with source.open('rb') as src, snapshot.open('xb') as out:
+        for block in iter(lambda: src.read(1 << 20), b''):
+            total += len(block)
+            if total > MAX_ZIP:
+                raise ValueError('PortMaster ZIP is larger than the supported official archive')
+            sha.update(block)
+            out.write(block)
+    if sha.hexdigest() != SHA256:
+        raise ValueError('PortMaster archive checksum mismatch')
+
+
+def install(archive, ports):
+    # The downloaded or user-supplied archive is always checked before extracting.
+    destination = ports / 'PortMaster'
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError('Existing PortMaster directory preserved; repair it using the official installer')
+    with tempfile.TemporaryDirectory(prefix='.pm-extract-', dir=ports) as tmp:
+        staged = Path(tmp)
+        snapshot = staged / 'verified.zip'
+        verified_copy(archive, snapshot)
+        with zipfile.ZipFile(snapshot) as z:
+            seen = set()
+            for entry in z.infolist():
+                path = PurePosixPath(entry.filename)
+                if (path.is_absolute() or not path.parts or path.parts[0] != 'PortMaster'
+                        or '..' in path.parts or '\\' in entry.filename):
+                    raise ValueError('Unexpected path in PortMaster archive')
+                canon = str(path).casefold()
+                if canon in seen:
+                    raise ValueError('Duplicate path in PortMaster archive')
+                seen.add(canon)
+                mode = entry.external_attr >> 16
+                if stat.S_IFMT(mode) not in (0, stat.S_IFDIR, stat.S_IFREG):
+                    raise ValueError('Unexpected special entry in PortMaster archive')
+                dest = staged.joinpath(*path.parts)
+                if entry.is_dir():
+                    dest.mkdir(parents=True, exist_ok=True)
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(entry) as src, dest.open('xb') as out:
+                    shutil.copyfileobj(src, out)
+                dest.chmod(0o755 if mode & 0o111 or dest.suffix in ('.sh', '.txt') else 0o644)
+        payload = staged / 'PortMaster'
+        if not usable(payload):
+            raise ValueError('Incomplete PortMaster archive')
+        if destination.exists() or destination.is_symlink():
+            raise RuntimeError('Existing PortMaster directory preserved')
+        payload.rename(destination)
+
+
+def download_and_install(ports, seconds=105):
+    def expired(_sig, _frame):
+        raise TimeoutError('PortMaster download reached the total time limit')
+
+    with tempfile.TemporaryDirectory(prefix='.pm-download-', dir=ports) as tmp:
+        archive = Path(tmp) / 'PortMaster.zip'
+        previous = signal.signal(signal.SIGALRM, expired)
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        try:
+            with urllib.request.urlopen(URL, timeout=30) as response, archive.open('xb') as out:
+                received = 0
+                for block in iter(lambda: response.read(1 << 20), b''):
+                    received += len(block)
+                    if received > MAX_ZIP:
+                        raise ValueError('PortMaster download exceeds the supported size')
+                    out.write(block)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+        install(archive, ports)
+
+
+def prepare(ports, lock, announce):
+    """Keep the lock only during preparation, never across the upstream GUI."""
+    ports.mkdir(parents=True, exist_ok=True)
+    path = ports / 'PortMaster'
+    with lock.open('a') as held:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('PortMaster setup is already running') from None
+        if not usable(path):
+            if path.exists() or path.is_symlink():
+                raise RuntimeError('Existing incomplete PortMaster preserved; repair it using the official installer')
+            local = ports / 'PortMaster.zip'
+            if local.is_file():
+                announce('Installing PortMaster from the local official ZIP.')
+                install(local, ports)
+            else:
+                announce('First run: downloading the official PortMaster package. Connect Wi-Fi.')
+                download_and_install(ports)
+            announce('PortMaster installed.')
+        return path / 'PortMaster.sh'
+
+
+def announce(message):
+    print(message, flush=True)
+    # The app launcher also captures stderr. Console feedback is best effort;
+    # the durable log is independent of whether a particular panel shows fbcon.
+    try:
+        with Path('/dev/tty0').open('w') as console:
+            console.write(message + '\n')
+    except OSError:
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--register', action='store_true')
+    mode.add_argument('--launch', action='store_true')
+    args = parser.parse_args()
+
+    try:
+        if not DATA.is_mount():
+            raise RuntimeError('The DATA volume is not mounted; nothing changed')
+        if args.register:
+            register(PORTS)
+            return 0
+        PORTS.mkdir(parents=True, exist_ok=True)
+        with (PORTS / '.portmaster-bootstrap.log').open('a', encoding='utf-8') as log:
+            def status(message):
+                print(message, file=log, flush=True)
+                announce(message)
+
+            try:
+                upstream = prepare(PORTS, LOCK, status)
+            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+                status(f'{exc}. Retry with Wi-Fi, or provide the exact official PortMaster.zip in roms/ports.')
+                return 1
+        os.chdir(PORTS)
+        os.execv('/bin/bash', ['/bin/bash', str(upstream)])
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f'PortMaster: {exc}', file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

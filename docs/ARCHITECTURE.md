@@ -11,7 +11,6 @@
 | Kernel and device firmware | Board `SOURCES`, kernel patch series and package recipes | Preserve provenance; small evidence-backed hardware changes |
 | Mesa Freedreno / Turnip | `overlay/buildroot/package/mesa3d-adreno` | Pinned drivers; select and verify the renderer for each emulator |
 | BananaDS / RetroArch / cores | Pinned upstream and port package recipes | OS-managed launch, input and menu integration; retain user RA configuration |
-| Slopetanium | [rzrbld/slopetanium](https://github.com/rzrbld/slopetanium) | Separate app repository, app CI/releases and independent self-update |
 | PortMaster and ports | Original PortMaster releases and port repositories | Vanilla code; firmware owns platform glue, not package content |
 | GBA DS Duo | [rzrbld/gba-ds](https://github.com/rzrbld/gba-ds), based on [kyannon/gba-ds](https://github.com/kyannon/gba-ds) | Separate authorized fork for portable ARMv8 builds and explicit panel mounting |
 | OpenABL installer | `openabl-source.json` and the supplied ROCKNIX image | Exact original files with hash verification |
@@ -27,7 +26,7 @@ into the port to make an integration change.
 → Docker/Buildroot → image components → checks/legal information → CI release.
 
 `patches/0001-duo-lite.patch` adapts BananaLinux; the original menu has its own
-integration patch. `0004-slopetanium-home-apps.patch` connects home-menu native
+integration patch. `0004-home-apps.patch` connects home-menu native
 apps. `overlay/buildroot/patches/sdl2/` contains OS SDL compatibility fixes.
 Kernel changes are under the board's kernel patch directories. Edit the authored
 inputs and regenerate; do not develop permanent changes only in the generated tree.
@@ -41,10 +40,10 @@ inputs and regenerate; do not develop permanent changes only in the generated tr
 | `/data/banana` | Persistent OS settings and update data |
 | `/data/roms`, `/data/saves`, `/data/retroarch` | Games, saves and user emulator configuration |
 | `/data/roms/ports` | PortMaster and installed ports |
-| `/data/store/apps` | Slopetanium-managed native app payloads, isolated by repository |
+| `/data/store/apps` | Existing native app payloads, isolated by repository |
 | `/data/store/tiles` | Generated home-menu launchers for native apps |
-| `/data/slopetanium/packages` | Writable Slopetanium application code |
-| `/data/slopetanium/conf` | Slopetanium settings, release cache and backups |
+| `/data/slopetanium/packages` | Older user-installed Slopetanium code, left untouched |
+| `/data/slopetanium/conf` | Older Slopetanium settings, cache and backups, left untouched |
 | `/run`, `/tmp` | Transient state, test tools and runtime configuration |
 
 The development card's data filesystem is exFAT. Code requiring symlinks or
@@ -58,7 +57,6 @@ The upper panel's native scanout is 1080×1920; OS rotation produces a logical
 `/etc/banana/hardware.env`; do not bake connector order into individual pages.
 Rendering coordinates, touch coordinates and scanout orientation are distinct.
 
-Slopetanium launches from its OS helper and installs apps without rewriting their
-payload. The OS `run-store-app` helper launches generated app entries. GBA DS Duo
+The Ports shelf uses the original PortMaster with Duo-specific display glue. The OS `run-store-app` helper still launches installed native app entries. See [PortMaster](PORTMASTER.md). GBA DS Duo
 honors explicit per-display rotation and defaults its updater to the fork. Its
 separate `GBA DS Duo` tile avoids replacing an installed upstream GBA DS entry.

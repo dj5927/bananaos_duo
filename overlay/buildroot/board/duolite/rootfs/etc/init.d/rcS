@@ -68,6 +68,10 @@ data_mount || { fsck.exfat -y "${DISK}p4"; data_mount; } || {
 }
 mark 'data mounted'
 /usr/libexec/banana/data-layout
+# DATA is writable now; register only a missing PortMaster launcher. No download at boot.
+if ! /usr/libexec/banana/portmaster-bootstrap --register; then
+    logger -t portmaster "Could not register the default Ports launcher"
+fi
 # Stable per-card machine ID, with a writable runtime copy for D-Bus.
 if ! grep -qxE '[0-9a-f]{32}' /data/banana/machine-id 2>/dev/null; then
     tr -d '-' < /proc/sys/kernel/random/uuid > /data/banana/machine-id

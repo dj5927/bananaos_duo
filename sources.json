@@ -56,10 +56,5 @@
         "sha256": "166b6e7637bb45cb9352e4813005f83dd48f03ef634d3e9e94a30aa5a0300fab"
       }
     ]
-  },
-  "Slopetanium": {
-    "repository": "https://github.com/rzrbld/slopetanium",
-    "commit": "7377b1a23bb6e8256909072882c8a39a42f9130c",
-    "seed_tag": "v0.3.2-beta"
   }
 }

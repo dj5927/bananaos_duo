@@ -7,7 +7,7 @@ storage. IP addresses and temporary SSH master sockets can change after reboot;
 discover or verify them instead of trusting a prior session. The RG DS is an
 optional BananaOS UI/reference device, not the firmware target.
 
-Check `/run/banana/game.pid`, running processes and Slopetanium's busy state.
+Check `/run/banana/game.pid`, running processes and any pending PortMaster install.
 Leave a user's game or active package transaction alone. Ask them to save/return
 to the launcher when necessary. Use separate save/state directories for tests.
 Temporary helpers must restore launcher respawn, performance state, mounts and

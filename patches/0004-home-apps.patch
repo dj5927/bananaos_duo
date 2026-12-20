@@ -64,27 +64,9 @@
  		r.games = (int)s.games.size();
  		long secs = 0;
  		for (auto& g : s.games) { if (g.plays > 0) r.played++; secs += g.seconds; }
---- a/ui/src/main.cpp
-+++ b/ui/src/main.cpp
-@@ -395,6 +395,15 @@
- 			ui.setHome(0);
- 			return;
- 		}
-+	}
-+	if (sys >= 0 && sys < lib.systemCount() && lib.shelf(sys).def.id == "slopetanium")
-+	{
-+		lib.scan();
-+		ui.dataChanged();
-+		for (int i = 0; i < lib.systemCount(); i++)
-+			if (lib.shelf(i).def.id == "slopetanium") { ui.setHome(i); return; }
-+		ui.setHome(0);
-+		return;
- 	}
- 	if (sys >= 0 && sys < lib.systemCount() && lib.system(sys).app) ui.setHome(sys);
- 	else ui.setLibrary(sys, game);
 --- a/system/rootfs/etc/banana/systems.conf
 +++ b/system/rootfs/etc/banana/systems.conf
-@@ -130,12 +130,12 @@
+@@ -130,12 +130,5 @@
  # (files to and from phones and computers with LocalSend: always on the home row, unless the Store took it off)
  always = yes
  
@@ -92,24 +74,18 @@
 -name = Store
 -maker = ROCKNIXDS
 -folder = /usr/share/banana/apps/store
-+[slopetanium]
-+name = Slopetanium
-+maker = Slopetanium
-+folder = /usr/share/banana/apps/slopetanium
- ext = app
+-ext = app
 -run = /usr/libexec/banana/run-store %ROM%
-+run = /usr/libexec/banana/run-slopetanium %ROM%
- perf = balanced
+-perf = balanced
  
  # Activity (store/apps/activity, #213): play time from the menu's playstats.tsv, its own session history in
 --- a/ui/assets/rnds/systems.cfg
 +++ b/ui/assets/rnds/systems.cfg
-@@ -33,7 +33,7 @@
+@@ -33,7 +33,6 @@
  # as a system of one entry, so each has a tile on the shelf), and the Apps shelf of what the Store installed
  dodakvarter                                             dodakvarter.png #b8323a   ROCKNIXDS [app]
  rocknixdsbank                                           poketool.png    #3d6fb8   ROCKNIXDS [app]
 -rocknixdsstore                                          store.png       #2eae62   ROCKNIXDS [app]
-+slopetanium                                            slopetanium.png #2eae62   Slopetanium [app]
  storeapps                                               apps.png        #2eae62   Store
  
  # the rest, by what they are

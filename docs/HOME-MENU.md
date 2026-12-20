@@ -33,5 +33,5 @@ updated when icons move; they continue launching through the original system.
 Multi-row layouts have no surrounding frame or page counter. The selected tile
 is slightly enlarged with a bold outline in the chosen system accent color.
 
-The Ports library, PortMaster UI and Slopetanium library layout are separate from
+The Ports library and PortMaster UI are separate from
 this first home-menu change.

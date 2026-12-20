@@ -18,7 +18,7 @@ test: prepare
 	python3 tests/test-update.py
 	python3 tests/test-emulator-settings.py
 	python3 tests/test-secure-ssh-and-summary.py
-	python3 tests/test-slopetanium.py
+	python3 tests/test-portmaster.py
 	python3 tests/test-touch.py
 	python3 tests/test-duolite-wifi-power-save.py
 	python3 tests/test-peel-duo-display.py
