@@ -1,0 +1,27 @@
+{
+  "schema": "duolite-emmc-layout-v1",
+  "model": "Retroid Pocket Duo Lite",
+  "board": "duolite",
+  "capacity_gb": 128,
+  "logical_sector_bytes": 4096,
+  "total_sectors": 31250000,
+  "first_usable_lba": 6,
+  "last_usable_lba": 31249994,
+  "partitions": [
+    {
+      "name": "fake_example_boot",
+      "first_lba": 256,
+      "last_lba": 16383
+    },
+    {
+      "name": "fake_example_system",
+      "first_lba": 16384,
+      "last_lba": 1048575
+    },
+    {
+      "name": "fake_example_user",
+      "first_lba": 1572864,
+      "last_lba": 31249738
+    }
+  ]
+}
