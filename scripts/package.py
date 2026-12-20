@@ -97,7 +97,7 @@ def main():
                 i += 1
         archive.unlink()
     manifest = {'device': 'Retroid Pocket Duo Lite', 'board': 'duolite', 'version': version,
-                'repository': 'rzrbld/bananaos_duo', 'port_commit': port_commit, 'components': hashes,
+                'repository': 'dj5927/bananaos_duo', 'port_commit': port_commit, 'components': hashes,
                 'upstream': pins, 'includes_user_data': False,
                 'openabl': json.loads((args.source/'buildroot/board/duolite/openabl-source.json').read_text())}
     (out/'release-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')

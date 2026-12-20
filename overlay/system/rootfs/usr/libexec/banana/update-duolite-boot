@@ -3,8 +3,44 @@
 DTB_NAME=sm6125-retroid-pocket-duo-lite.dtb
 ENTRY=/boot/loader/entries/banana.conf
 
+duolite_uuid() {
+    case "$1" in a) number=2 ;; b) number=3 ;; *) return 1 ;; esac
+    value=$(sfdisk --part-uuid "$DISK" "$number") || return 1
+    printf '%s\n' "$value" | grep -Eiq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || return 1
+    printf '%s\n' "$value" | tr 'A-F' 'a-f'
+}
+
+duolite_root_token() {
+    awk '
+        { for (n=1; n<=NF; n++) if ($n ~ /^root=/) { token=$n; count++ } }
+        END { if (count==1) print token; else exit 1 }
+    '
+}
+
+duolite_slot() {
+    case "$1" in
+        root=PARTLABEL=banana-root-a) printf 'a\n' ;;
+        root=PARTLABEL=banana-root-b) printf 'b\n' ;;
+        root=PARTUUID=*)
+            a_uuid=$(duolite_uuid a) && b_uuid=$(duolite_uuid b) || return 1
+            [ "$a_uuid" != "$b_uuid" ] || return 1
+            actual=$(printf '%s\n' "${1#root=PARTUUID=}" | tr 'A-F' 'a-f')
+            case "$actual" in
+                "$a_uuid") printf 'a\n' ;;
+                "$b_uuid") printf 'b\n' ;;
+                *) return 1 ;;
+            esac ;;
+        *) return 1 ;;
+    esac
+}
+
+duolite_options() {
+    sed -n 's/^options //p' "$1"
+}
+
 default_slot() {
-    sed -n 's/^options .*root=PARTLABEL=banana-root-\([ab]\)\( .*\|$\)/\1/p' "$ENTRY" | head -n 1
+    token=$(duolite_options "$ENTRY" | duolite_root_token) || return 1
+    duolite_slot "$token"
 }
 
 duolite_guard() {
@@ -13,11 +49,14 @@ duolite_guard() {
     root_dev=$(awk '$5 == "/" {dev=$3} END {print dev}' /proc/self/mountinfo)
     [ -n "$root_dev" ] && [ -b "/dev/$running" ] || fail "running SD root is unavailable"
     [ "$(readlink -f "/sys/dev/block/$root_dev")" = "$(readlink -f "/sys/class/block/$running")" ] || fail "running root does not match SD slot"
-    grep -q "root=PARTLABEL=banana-root-$SLOT\( \|$\)" /proc/cmdline || fail "running slot disagrees with the kernel"
-    for s in a b; do
-        p=$(partition "$s")
-        grep -qx "PARTNAME=banana-root-$s" "/sys/class/block/${p##*/}/uevent" || fail "SD partition labels do not match"
-    done
+    live_root=$(duolite_root_token < /proc/cmdline) || fail "missing kernel root"
+    [ "$(duolite_slot "$live_root")" = "$SLOT" ] || fail "running slot disagrees with the kernel"
+    case "$live_root" in root=PARTLABEL=*)
+        for s in a b; do
+            p=$(partition "$s")
+            grep -qx "PARTNAME=banana-root-$s" "/sys/class/block/${p##*/}/uevent" || fail "legacy SD partition labels do not match"
+        done ;;
+    esac
     ! grep -q "^/dev/$inactive " /proc/mounts || fail "inactive root is mounted"
     inactive_dev=$(cat "/sys/class/block/$inactive/dev")
     [ -n "$inactive_dev" ] && ! awk -v d="$inactive_dev" '$3 == d {found=1} END {exit !found}' /proc/self/mountinfo || fail "inactive root has mounted filesystems"
@@ -55,9 +94,15 @@ duolite_prepare() {
 duolite_entry() {
     case $1 in a|b) ;; *) return 1 ;; esac
     [ -s "/boot/$1/Image" ] && [ -s "/boot/$1/$DTB_NAME" ] || return 1
-    options=$(sed -n 's/^options //p' "$ENTRY")
-    [ "$(printf '%s\n' "$options" | grep -c 'root=PARTLABEL=banana-root-[ab]')" = 1 ] || return 1
-    options=$(printf '%s\n' "$options" | sed "s/root=PARTLABEL=banana-root-[ab]/root=PARTLABEL=banana-root-$1/")
+    options=$(duolite_options "$ENTRY")
+    token=$(printf '%s\n' "$options" | duolite_root_token) || return 1
+    duolite_slot "$token" >/dev/null || return 1
+    case "$token" in
+        root=PARTLABEL=*) replacement="root=PARTLABEL=banana-root-$1" ;;
+        root=PARTUUID=*) uuid=$(duolite_uuid "$1") || return 1; replacement="root=PARTUUID=$uuid" ;;
+        *) return 1 ;;
+    esac
+    options=$(printf '%s\n' "$options" | sed "s/$token/$replacement/")
     v=$(cat "/boot/$1/VERSION" 2>/dev/null)
     printf 'title BananaOS Duo Lite %s (slot %s)\nlinux /%s/Image\ndevicetree /%s/%s\noptions %s\n' "$v" "$1" "$1" "$1" "$DTB_NAME" "$options"
 }
@@ -68,7 +113,8 @@ set_default() {
     sync
     grep -qx "linux /$1/Image" "$ENTRY.new" &&
         grep -qx "devicetree /$1/$DTB_NAME" "$ENTRY.new" &&
-        grep -q "^options .*root=PARTLABEL=banana-root-$1\( \|$\)" "$ENTRY.new" || fail "invalid OpenABL entry"
+        token=$(duolite_options "$ENTRY.new" | duolite_root_token) &&
+        [ "$(duolite_slot "$token")" = "$1" ] || fail "invalid OpenABL entry"
     mv -f "$ENTRY.new" "$ENTRY" || fail "can't switch the OpenABL boot entry"
     boot_ro
 }

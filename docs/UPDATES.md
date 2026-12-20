@@ -2,7 +2,7 @@
 
 The Duo Lite uses the original BananaOS updater's release discovery, resumable downloads, SHA-256 verification, package format and inactive-root writer. Its board helper adds OpenABL BLS entries in place of RG DS extlinux entries.
 
-The release feed is `https://api.github.com/repos/rzrbld/bananaos_duo/releases?per_page=20`. Alpha releases are public GitHub prereleases, controlled by the existing **Test versions** setting. The upstream password-protected beta server is not used for Duo Lite. A separate feed cache prevents old upstream results being reused.
+The release feed is `https://api.github.com/repos/dj5927/bananaos_duo/releases?per_page=20`. Alpha releases are public GitHub prereleases, controlled by the existing **Test versions** setting. The upstream password-protected beta server is not used for Duo Lite. A separate feed cache prevents old upstream results being reused.
 
 ## Layout and installation order
 

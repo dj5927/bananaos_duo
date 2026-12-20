@@ -10,9 +10,9 @@ A native [BananaOS](https://github.com/JorreFog/BananaLinux) port for the **Retr
 
 Download the `.img.gz` from [Releases](https://github.com/rzrbld/bananaos_duo/releases). Verify it against `SHA256SUMS-duolite.txt`, then write the image to a spare microSD card. Start it through OpenABL, selecting **Retroid Pocket Duo Lite** for the device tree. Enter Wi-Fi on the handheld; network credentials are not included in releases.
 
-The boot partition includes the **unchanged ROCKNIX `/openabl` folder** for manual installation from rooted Android. Existing OpenABL users can boot directly. Instructions and the source image hashes are in [INSTALL.md](docs/INSTALL.md).
+This fork's Windows SD trial requires a device with working external SD boot. It never installs or modifies Android's bootloader or internal storage. See [Windows SD setup (Korean)](docs/INSTALL-WINDOWS-KO.md).
 
-SSH is enabled by default: user `root`, password `rocknix`. Its address is shown in Wi-Fi settings; SSH can be disabled in Settings.
+SSH is off by default and accepts only configured public keys. Add the public key to the data partition at `banana/ssh/authorized_keys`, then enable SSH in Settings. No shared password is available.
 
 ## Updates and recovery
 

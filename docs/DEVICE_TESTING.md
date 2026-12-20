@@ -54,3 +54,7 @@ Successful process startup does not prove controls, sound or microphone capture.
 Meter movement from a bias transient does not establish working speech capture.
 A ROM producing a frame does not establish broad game compatibility. Preserve
 those distinctions in tests and reports.
+
+### Shareable status report
+
+The DATA partition's `banana/logs/support-summary.txt` is a separate compact report containing only version, uptime, slot, filesystem mode, Wi-Fi link state, SSH running state and panel status. Share this report first; detailed network/system logs may show private addresses, network names or device names.

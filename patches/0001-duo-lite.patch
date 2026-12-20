@@ -1224,23 +1224,6 @@ index b069c851..be7490be 100755
 +        mv -f "$S/data/catalog.json.new" "$S/data/catalog.json"
 +fi
  exec /usr/bin/rocknixds-store-ui --backend kms
-diff --git a/system/rootfs/usr/libexec/banana/ssh b/system/rootfs/usr/libexec/banana/ssh
-index 12f1aaed..c4ef6d8b 100755
---- a/system/rootfs/usr/libexec/banana/ssh
-+++ b/system/rootfs/usr/libexec/banana/ssh
-@@ -14,7 +14,11 @@ up)
-     cp $D/authorized_keys $R/authorized_keys
-     chmod 600 $R/authorized_keys
-     [ -s $D/host_key_ed25519 ] || dropbearkey -t ed25519 -f $D/host_key_ed25519 >/dev/null 2>&1 || exit 1
--    dropbear -s -r $D/host_key_ed25519 -P /run/banana/dropbear.pid
-+    if [ "$(cat /etc/banana/board 2>/dev/null)" = duolite ]; then
-+        dropbear -r $D/host_key_ed25519 -P /run/banana/dropbear.pid
-+    else
-+        dropbear -s -r $D/host_key_ed25519 -P /run/banana/dropbear.pid
-+    fi
-     ;;
- down)
-     [ -f /run/banana/dropbear.pid ] && kill $(cat /run/banana/dropbear.pid) 2>/dev/null
 diff --git a/system/rootfs/usr/libexec/banana/update b/system/rootfs/usr/libexec/banana/update
 index 07f534f3..fe84d22b 100755
 --- a/system/rootfs/usr/libexec/banana/update
@@ -1253,7 +1236,7 @@ index 07f534f3..fe84d22b 100755
 +# prereleases; never send this board to the RG DS beta server.
 +if [ "$BOARD" = duolite ]; then
 +    VERSION=${BANANA_VERSION:-$(cat /etc/banana/release 2>/dev/null)}
-+    FEED=${BANANA_UPDATE_FEED:-https://api.github.com/repos/rzrbld/bananaos_duo/releases?per_page=20}
++    FEED=${BANANA_UPDATE_FEED:-https://api.github.com/repos/dj5927/bananaos_duo/releases?per_page=20}
 +    CHANNEL=github; SRC=GitHub
 +fi
  PARTIAL=$UPDATES/.partial
@@ -3029,16 +3012,6 @@ index ee1ceffb..3189a0b1 100644
  		box("bubble", false, 18, 14, 604, 54);
  		text("Settings", true, 22, 38, 28, p.ink);
  		const char* sub = "Choose a group";
-@@ -2308,7 +2357,8 @@ namespace banana
- 		if (cur.key == "wifi") help = "Wi-Fi: " + wifiInfo + ". Network, below, joins one; networks can also be written in banana/wifi.conf on a computer (see banana/README.txt).";
- 		if (cur.key == "ssh")
- 			help = "For working on Banana itself: ssh root@" + (ip.empty() ? std::string("<address>") : ip) +
--				", with the public keys in banana/ssh/authorized_keys on the card (no passwords). Files: scp -O (dropbear has no SFTP), or File sharing.";
-+				(board_() == "duolite" ? ", password rocknix. Public keys are optional." : ", with the public keys in banana/ssh/authorized_keys on the card (no passwords).") +
-+				" Files: scp -O (dropbear has no SFTP), or File sharing.";
- 		if (cur.key == "hs_server")
- 		{
- 			std::string n = homeServer();
 @@ -2373,7 +2423,7 @@ namespace banana
  		{
  			st.size = z;
@@ -3244,7 +3217,7 @@ index ee1ceffb..3189a0b1 100644
  	{
 +		if (board == "duolite")
 +		{
-+			message = "Duo Lite updates come from github.com/rzrbld/bananaos_duo/releases. Test versions are controlled in System settings.";
++			message = "Duo Lite updates come from github.com/dj5927/bananaos_duo/releases. Test versions are controlled in System settings.";
 +			return MOVED;
 +		}
  		if (betaJob.running() || downloading || checkJob.running()) return NONE;
@@ -3480,7 +3453,7 @@ index ee1ceffb..3189a0b1 100644
  		else if (usel == 1)
  		{
 -			if (betaJob.running()) help = "Checking the password with bananaos-cfw.dev...";
-+			if (board == "duolite") help = "Updates come from github.com/rzrbld/bananaos_duo/releases. Enable Test versions to include alpha builds. The installed version stays in the other slot for recovery.";
++			if (board == "duolite") help = "Updates come from github.com/dj5927/bananaos_duo/releases. Enable Test versions to include alpha builds. The installed version stays in the other slot for recovery.";
 +			else if (betaJob.running()) help = "Checking the password with bananaos-cfw.dev...";
  			else if (!message.empty()) help = message;
  			else if (betaOn()) help = "Two channels: GitHub's releases, or the beta testers' builds on bananaos-cfw.dev. On: the beta builds. A, then A again, turns it off (GitHub again); the password is kept for turning it back on. X twice forgets the password.";

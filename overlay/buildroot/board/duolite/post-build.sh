@@ -65,7 +65,7 @@ done
 ln -sfn ../run/resolv.conf "$T/etc/resolv.conf"
 
 # Initial native image uses the emulator display path already tested on Duo Lite.
-sed -i 's/^ssh *=.*/ssh = on/' "$T/etc/banana/settings.conf"
+sed -i 's/^ssh *=.*/ssh = off/' "$T/etc/banana/settings.conf"
 sed -i 's/^nds_emulator *=.*/nds_emulator = bananads/' "$T/etc/banana/settings.conf"
 python3 "$HERE/../../../tools/duolite/check-native-root.py" "$T"
 

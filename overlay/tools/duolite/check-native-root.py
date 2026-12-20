@@ -46,7 +46,8 @@ for service in ['tqftpserv', 'rmtfs']:
     if 'duolite-service ' + service not in inittab:
         errors.append('Missing supervised service: ' + service)
 for rel in ['etc/init.d/rcS', 'usr/libexec/banana/duolite-service',
-            'usr/libexec/banana/duolite-log-watch', 'usr/libexec/banana/duolite-early-log', 'usr/libexec/banana/duolite-import-network']:
+            'usr/libexec/banana/duolite-log-watch', 'usr/libexec/banana/duolite-early-log', 'usr/libexec/banana/duolite-import-network',
+            'usr/libexec/banana/duolite-support-summary']:
     if not os.access(root / rel, os.X_OK):
         errors.append('Not executable: ' + rel)
 if errors:

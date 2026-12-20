@@ -33,7 +33,7 @@ def main():
     version = (ROOT / 'VERSION').read_text().strip()
     remote = '''
 from pathlib import Path
-import hashlib,json,re,struct
+import hashlib,json,re,struct,subprocess
 expected=EXPECTED
 rows=[line.split() for line in Path('/proc/self/mountinfo').read_text().splitlines()]
 root=next(row for row in rows if row[4]=='/')
@@ -42,7 +42,14 @@ device=Path('/sys/dev/block/'+root[2]).resolve().name
 # Only read the removable SD layout used by this port, never Android's eMMC.
 assert device in ('mmcblk0p2','mmcblk0p3'), 'Unexpected active root device: '+device
 slot='a' if device.endswith('p2') else 'b'
-assert 'root=PARTLABEL=banana-root-'+slot in Path('/proc/cmdline').read_text().split()
+roots=[arg for arg in Path('/proc/cmdline').read_text().split() if arg.startswith('root=')]
+assert len(roots)==1
+if roots[0].startswith('root=PARTUUID='):
+    partnum='2' if slot=='a' else '3'
+    live_id=subprocess.check_output(['sfdisk','--part-uuid','/dev/mmcblk0',partnum],text=True).strip().lower()
+    assert roots[0].lower()=='root=partuuid='+live_id
+else:
+    assert roots[0]=='root=PARTLABEL=banana-root-'+slot
 components={}
 for name,info in expected.items():
     path=Path('/dev')/device if name=='rootfs.squashfs' else Path('/boot')/slot/name

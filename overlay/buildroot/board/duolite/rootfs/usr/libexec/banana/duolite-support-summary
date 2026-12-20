@@ -1,0 +1,39 @@
+#!/bin/sh
+# Separate shareable status from the detailed, private device logs. Only read
+# enumerated status fields, not saved accounts, Wi-Fi config, addresses or logs.
+set -eu
+L=/data/banana/logs
+mkdir -p "$L"
+t=$(mktemp "$L/.support-summary.XXXXXX")
+trap 'rm -f "$t"' EXIT
+{
+    echo 'BananaOS Duo Lite support summary'
+    printf 'firmware_version='
+    sed -n '1{s/[^0-9A-Za-z.+_-]//g;p;}' /etc/banana/version
+    printf 'kernel_version='
+    uname -r
+    printf 'uptime_seconds='
+    cut -d' ' -f1 /proc/uptime
+    printf 'boot_slot='
+    if grep -qx '[ab]' /run/banana/slot 2>/dev/null; then cat /run/banana/slot; else echo unknown; fi
+    awk '$2=="/data" {split($4,a,","); print "data_filesystem=" $3 "\ndata_mode=" a[1]; found=1; exit}
+         END{if(!found) print "data_filesystem=unmounted"}' /proc/mounts
+    printf 'wifi_link='
+    case "$(cat /sys/class/net/wlan0/operstate 2>/dev/null || :)" in
+    up) echo up;;
+    down|dormant|lowerlayerdown) echo down;;
+    *) echo unknown;;
+    esac
+    printf 'ssh_running='
+    if pidof dropbear >/dev/null 2>&1; then echo yes; else echo no; fi
+    for con in DSI-1 DP-1; do
+        state=unknown
+        for f in /sys/class/drm/card*-"$con"/status; do
+            [ -r "$f" ] || continue
+            case "$(cat "$f")" in connected) state=connected;; disconnected) state=disconnected;; esac
+            break
+        done
+        printf 'display_%s=%s\n' "$con" "$state"
+    done
+} > "$t"
+mv -f "$t" "$L/support-summary.txt"

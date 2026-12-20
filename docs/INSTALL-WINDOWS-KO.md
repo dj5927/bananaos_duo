@@ -1,0 +1,20 @@
+# 듀오 라이트 Windows SD 시험판 설치
+
+- 대상은 Retroid Pocket Duo Lite(QCS6125)뿐입니다. **Duo Lite Plus에는 쓰지 마세요.**
+- 이미 외부 SD 부팅이 가능한 기기용입니다. 이 팩은 Android 내장 저장소나 ABL을 설치·변경하지 않습니다.
+- 설치 대상은 내용이 지워져도 되는 여분의 microSD입니다. 기존 Android와 기존 카드는 건드리지 않습니다.
+
+1. 릴리스의 이미지, `SHA256SUMS-duolite.txt`, Windows 도구 ZIP을 같은 폴더에 둡니다. ZIP을 풀고 `Check-DuoLite-SD.cmd`를 실행해 SHA-256 통과를 확인합니다.
+2. Raspberry Pi Imager의 **Use custom**에서 검증된 `.img.gz`를 고릅니다. 대상이 여분의 microSD인지 이름과 용량을 확인한 뒤 씁니다.
+3. 카드를 안전하게 제거해 듀오 라이트에 넣습니다. 기존 외부 부팅 메뉴에서 **Retroid Pocket Duo Lite**를 선택합니다. 첫 부팅을 한 번 끝내야 게임·세이브용 `BANANA` 데이터 영역이 만들어집니다.
+4. 기기에서 정상 종료하고 카드를 뺀 뒤 Windows에 연결합니다. 게임은 `BANANA/roms`에 넣습니다. Windows가 포맷하라고 하면 취소합니다.
+
+## SSH 및 지원 로그
+
+SSH는 기본 꺼짐, 공개키 인증 전용입니다. 공개키만 `BANANA/banana/ssh/authorized_keys`에 넣고 기기 설정에서 SSH를 켭니다. 암호 로그인을 사용하지 않으며, 공개키가 없으면 서비스는 열리지 않습니다. 이전 런처의 도움말에 남아 있을 수 있는 초기 암호 안내는 이 빌드에 적용되지 않습니다. 개인키는 SD에 복사하지 않습니다.
+
+지원 요약은 `BANANA/banana/logs/support-summary.txt`입니다. SSID, 주소, 키를 제외한 상태만 담습니다.
+
+## 검증 범위
+
+공식 alpha.61 커널과 보드 파일은 그대로 사용합니다. 4:3, 상·하단 화면, 에뮬레이터 동작은 공식 기반을 유지하며 이 이미지의 실제 듀오 부팅은 아직 확인하지 못했습니다. Windows 테스트 범위는 릴리스 안내를 참고하세요. 새 카드 설치용이며 RG DS·Plus OTA와는 무관합니다.

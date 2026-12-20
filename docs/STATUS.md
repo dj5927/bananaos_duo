@@ -6,7 +6,7 @@ Alpha firmware for **Retroid Pocket Duo Lite (SM6125 / Adreno 610)**. Tested on 
 | --- | --- |
 | Boot | Native Buildroot, immutable root, OpenABL BLS, SD A/B roots |
 | Displays | Unequal native panels, rotated upper panel, widescreen launcher/apps and animation layouts |
-| Wi-Fi | Scan, connect, saved-network reconnect and SSH tested |
+| Wi-Fi | Upstream scan, connect and reconnect validated on device. Our SSH defaults to off and accepts only installed public keys. |
 | Bluetooth | BlueZ stack and firmware included; pairing/device compatibility needs broader testing |
 | Cooling and LED | Fan settings and quiet policy implemented; emergency cooling retained; LED defaults to charging |
 | Sleep and wake | Native suspend/resume and faster Wi-Fi wake path tested |

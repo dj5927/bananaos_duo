@@ -32,6 +32,7 @@ snapshot() {
     if ! cmp -s /run/banana/messages "$L/system.txt"; then
         cp /run/banana/messages "$L/system.txt.new" && mv -f "$L/system.txt.new" "$L/system.txt"
     fi
+    /usr/libexec/banana/duolite-support-summary || :
     sync
 }
 [ "$1" != --once ] || { snapshot; exit; }

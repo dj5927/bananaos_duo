@@ -1,0 +1,37 @@
+#!/bin/sh
+# Public-key-only administrative SSH. The data card may be exFAT, so
+# authorized_keys is copied to root's private tmpfs directory.
+set -eu
+D=/data/banana/ssh
+R=/run/banana/ssh
+P=/run/banana/dropbear.pid
+running() {
+    [ -r "$P" ] || return 1
+    IFS= read -r pid < "$P" || [ -n "${pid:-}" ] || return 1
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 1 ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = dropbear ]
+}
+case "${1:-}" in
+up)
+    if ! grep -qE '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))[[:space:]]+[A-Za-z0-9+/]{20,}={0,2}([[:space:]]|$)' "$D/authorized_keys" 2>/dev/null; then
+        echo 'SSH not started: add a public key to banana/ssh/authorized_keys' >&2
+        exit 1
+    fi
+    umask 077
+    mkdir -p "$R"
+    chmod 700 "$R"
+    tmp=$(mktemp "$R/authorized_keys.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    cp "$D/authorized_keys" "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$R/authorized_keys"
+    running && exit 0
+    [ -s "$D/host_key_ed25519" ] || dropbearkey -t ed25519 -f "$D/host_key_ed25519" >/dev/null 2>&1 || exit 1
+    dropbear -s -r "$D/host_key_ed25519" -P "$P"
+    ;;
+down)
+    if running; then kill "$pid" 2>/dev/null || :; fi
+    rm -f "$P" "$R/authorized_keys"
+    ;;
+*) echo 'usage: ssh up|down' >&2; exit 2 ;;
+esac

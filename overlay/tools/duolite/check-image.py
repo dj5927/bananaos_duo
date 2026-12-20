@@ -30,7 +30,7 @@ with image.open('rb') as f:
     offset, count, entrysize, expected = struct.unpack_from('<QIII', h, 72)
     f.seek(offset*512); entries = f.read(count*entrysize)
     assert binascii.crc32(entries) & 0xffffffff == expected
-    parts = []
+    parts, ids, flags = [], [], []
     for index in range(count):
         e = entries[index*entrysize:(index+1)*entrysize]
         if e[:16] == b'\0'*16:
@@ -39,8 +39,12 @@ with image.open('rb') as f:
         name = e[56:128].decode('utf-16-le').split('\0', 1)[0]
         assert first <= start <= end <= last
         parts.append((name, start, end, str(uuid.UUID(bytes_le=e[:16]))))
+        ids.append(str(uuid.UUID(bytes_le=e[16:32])))
+        flags.append(attrs)
     assert [p[0] for p in parts] == ['boot', 'banana-root-a', 'banana-root-b']
     assert parts[0][3] == 'ebd0a0a2-b9e5-4433-87c0-68b6b72699c7'
+    assert flags[0] & (1 << 63), 'Windows no-default-drive-letter attribute missing'
+    assert len(set(ids)) == 3 and all(uuid.UUID(i).int for i in ids)
     assert all(a[2] < b[1] for a,b in zip(parts, parts[1:]))
     f.seek(backup*512); h = f.read(512)
     assert h[:8] == b'EFI PART'
@@ -65,7 +69,7 @@ boot = base/'boot.vfat'
 entry = command('mtype', '-i', boot, '::/loader/entries/banana.conf')
 assert entry == (base/'banana.conf').read_bytes()
 assert b'devicetree /dtbs/qcom/sm6125-retroid-pocket-duo-lite.dtb' in entry
-assert b'root=PARTLABEL=banana-root-a' in entry
+assert ('root=PARTUUID=' + ids[1]).encode() in entry.split()
 with tempfile.TemporaryDirectory() as tmp:
     for remote, local in [('Image','Image'), ('dtbs/qcom/sm6125-retroid-pocket-duo-lite.dtb','sm6125-retroid-pocket-duo-lite.dtb')]:
         p = Path(tmp)/local
@@ -82,18 +86,8 @@ assert b'VA DMIC2' in dtb and b'VA_MCLK' in dtb and b'MIC BIAS1' in dtb
 assert b'aux-devs' in dtb
 assert b'banana,haptics' in dtb
 assert b'TX SWR_INPUT2' in dtb and b'qcom,tx-channel-mapping' in dtb
-openabl = source/'buildroot/board/duolite/openabl'
-origin = json.loads((openabl.parent/'openabl-source.json').read_text())
-assert origin['modified'] is False
-with tempfile.TemporaryDirectory() as tmp:
-    command('mcopy', '-s', '-i', boot, '::/openabl', tmp)
-    copied = Path(tmp)/'openabl'
-    assert {p.name for p in copied.iterdir()} == set(origin['files'])
-    for name, sha in origin['files'].items():
-        data = (copied/name).read_bytes()
-        assert data == (openabl/name).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == sha
-print('Unmodified ROCKNIX OpenABL folder present on the FAT boot partition')
+assert subprocess.run([str(args.tools/'mdir'), '-i', str(boot), '::/openabl'],capture_output=True).returncode
+print('SD-only image: no Android bootloader installer in FAT')
 print('OpenABL boot entry, FAT kernel/DTB copies and ARM64 EFI header passed')
 
 squash = base/'rootfs.squashfs'
@@ -135,6 +129,7 @@ assert b'banana-ui --panels-on' not in cat('etc/init.d/rcS')
 assert b'BANANA_SERIAL_MODESET' in cat('usr/bin/banana-ui')
 for rel in ['etc/init.d/rcS','etc/inittab', 'usr/libexec/banana/duolite-service',
             'usr/libexec/banana/duolite-import-network','usr/libexec/banana/duolite-log-watch',
+            'usr/libexec/banana/duolite-support-summary',
             'usr/libexec/banana/duolite-early-log', 'usr/libexec/banana/duolite-clock']:
     assert cat(rel) == (source/'buildroot/board/duolite/rootfs'/rel).read_bytes(), rel
 for rel in ['usr/libexec/banana/wifi','usr/libexec/banana/ssh','usr/libexec/banana/run-bananads',
@@ -189,19 +184,20 @@ power = config('etc/banana/bananad.conf')
 assert power['led_mode'] == 'charging' and power['fan_profile'] == 'auto'
 assert power['poweroff_after_sleep_minutes'] == '30'
 assert config('etc/banana/settings.conf')['nds_emulator'] == 'bananads'
-assert config('etc/banana/settings.conf')['ssh'] == 'on'
+assert config('etc/banana/settings.conf')['ssh'] == 'off'
+ssh = cat('usr/libexec/banana/ssh')
+assert b'dropbear -s -r ' in ssh and b'SSH not started: add a public key' in ssh
 assert config('etc/banana/settings.conf')['bluetooth'] == 'off'
 assert b'blacklist hci_uart' in cat('etc/modprobe.d/duolite-bluetooth.conf')
 assert cat('lib/firmware/qca/cmbtfw13.tlv')
 assert cat('lib/firmware/qca/retroid-duolite/cmnv13.bin')
-import crypt
-root_hash = next(line.split(':')[1] for line in cat('etc/shadow').decode().splitlines() if line.startswith('root:'))
-assert crypt.crypt('rocknix',root_hash) == root_hash
+root_password = next(line.split(':')[1] for line in cat('etc/shadow').decode().splitlines() if line.startswith('root:'))
+assert root_password in ('*', '!', '!!'), 'root must not have a usable password'
 hashes = (source/'buildroot/package/qcom-adreno-firmware/qcom-adreno-firmware.hash').read_text().splitlines()
 expected_fw = next(line.split()[1] for line in hashes if line.split()[-1:] == ['a630_sqe.fw'])
 assert hashlib.sha256(cat('lib/firmware/qcom/a630_sqe.fw')).hexdigest() == expected_fw
 assert cat('etc/banana/release').strip() == (source/'buildroot/board/duolite/RELEASE').read_bytes().strip()
-assert b'api.github.com/repos/rzrbld/bananaos_duo/releases' in cat('usr/libexec/banana/update')
+assert b'api.github.com/repos/dj5927/bananaos_duo/releases' in cat('usr/libexec/banana/update')
 print('Packaged native init, networking, logs, executables and power defaults passed')
 
 # Every native system's default emulator must actually be shipped.

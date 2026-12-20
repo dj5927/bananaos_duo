@@ -49,13 +49,13 @@ major=$(awk '$5 == "/" { dev=$3 } END { print dev }' /proc/self/mountinfo)
 part=$(readlink "/sys/dev/block/$major")
 name=${part##*/}; parent=${part%/*}; parent=${parent##*/}
 case "$name" in
-    "${parent}p2"|"${parent}p3") DISK=/dev/$parent ;;
+    "${parent}p2") DISK=/dev/$parent; slot=a ;;
+    "${parent}p3") DISK=/dev/$parent; slot=b ;;
     *) echo 'Cannot identify the BananaOS root disk' > /dev/console; exec sh ;;
 esac
 mark "root disk $DISK"
 echo "$DISK" > /run/banana/disk
-echo a > /run/banana/slot
-grep -q 'root=PARTLABEL=banana-root-b' /proc/cmdline && echo b > /run/banana/slot
+printf '%s\n' "$slot" > /run/banana/slot
 if [ ! -b "${DISK}p4" ]; then
     /usr/libexec/banana/firstboot "$DISK"
 elif grep -q '^PARTNAME=banana-new$' "/sys/class/block/${DISK##*/}p4/uevent" 2>/dev/null; then
@@ -84,9 +84,10 @@ fi
 /usr/libexec/banana/duolite-clock restore
 /usr/libexec/banana/duolite-import-network
 /usr/libexec/banana/duolite-log-watch >/run/banana/log-watch.log 2>&1 &
-# Bring-up default: root / rocknix, public keys optional. An explicit user
-# switch to Off is respected even before the first menu initialization.
-if ! grep -q '^ *ssh *= *off' /data/banana/settings.conf 2>/dev/null; then
+# SSH is opt-in. The service helper also requires an authorized public key
+# and never accepts a password, including on cards migrated from bring-up.
+if grep -qxE '[[:space:]]*ssh[[:space:]]*=[[:space:]]*on[[:space:]]*' /data/banana/settings.conf 2>/dev/null &&
+   ! grep -qxE '[[:space:]]*ssh[[:space:]]*=[[:space:]]*off[[:space:]]*' /data/banana/settings.conf 2>/dev/null; then
     /usr/libexec/banana/ssh up 2>&1 | logger -t ssh
 fi
 mark 'starting bananad'
