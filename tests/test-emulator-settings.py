@@ -21,6 +21,12 @@ class EmulatorSettings(unittest.TestCase):
             with self.subTest(system=system):
                 row = next((line for line in table.splitlines()
                             if re.match(r'\s*\{ "' + re.escape(system) + r'",', line)), '')
+                # This fixed synthetic app is deliberately not a RetroArch emulator.
+                if system == 'peeldisplay':
+                    self.assertEqual(systems[system]['run'],
+                                     '/usr/libexec/banana/run-peel-duo-display %ROM%')
+                    self.assertFalse(row, 'display test must not expose emulator settings')
+                    continue
                 self.assertTrue(row, 'system missing from shared Buttons/Emulators table')
                 core = systems[system]['run'].split()[1]
                 self.assertIn('{ "' + core + '",', row)
