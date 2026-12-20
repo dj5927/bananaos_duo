@@ -28,5 +28,11 @@ assert launcher.count('$1') == 1 and '^$1: scanout row order=' in launcher
 assert not re.search(r'\$\{?(?:[2-9@*]|1[0-9])', launcher), "runtime must not accept a content argument"
 assert 'Peel-3DS-v0.2.10-source.tar.gz' in (pkg / 'peel-duo-display-test.hash').read_text()
 assert '5a3d09b866f3db5ff977f45cba433994964ba39c40b3e7e1dc040b5208bad4e7' in (pkg / 'peel-duo-display-test.hash').read_text()
+# The pinned upstream slot helper includes <xxhash.h> using XXH_INLINE_ALL.
+# Keep its include source explicit and its compiled license/source tracked.
+assert '-I"$src/core/externals/xxHash"' in (files / 'build-display-only.sh').read_text()
+for license_path in ('core/LICENSE.txt', 'core/externals/xxHash/LICENSE'):
+    assert license_path in (pkg / 'peel-duo-display-test.mk').read_text()
+    assert license_path in (pkg / 'peel-duo-display-test.hash').read_text()
 assert all(not p.read_bytes().startswith(b'\x7fELF') for p in pkg.rglob('*') if p.is_file())
 print('PASS Duo display test source-only packaging, fixed synthetic entry, prepared Buildroot configuration')

@@ -30,7 +30,7 @@ done
 inc="$src/core/externals/libretro-common/libretro-common/include"
 arch="-march=armv8-a -mtune=cortex-a73"
 repro="-ffile-prefix-map=$src=peel-source -ffile-prefix-map=$tmp=peel-build -ffile-prefix-map=$files=duo-patches"
-$CC ${CPPFLAGS:-} ${CFLAGS:-} $arch $repro -std=gnu11 -O2 $cflags -I"$src/standalone/play-card" -I"$src/zest" -I"$inc" -c "$tmp/front/peel.c" -o "$tmp/peel.o"
+$CC ${CPPFLAGS:-} ${CFLAGS:-} $arch $repro -std=gnu11 -O2 $cflags -I"$src/standalone/play-card" -I"$src/zest" -I"$src/core/externals/xxHash" -I"$inc" -c "$tmp/front/peel.c" -o "$tmp/peel.o"
 $CC ${CPPFLAGS:-} ${CFLAGS:-} $arch $repro -std=c11 -O2 $cflags -c "$files/duo-peel-compose.c" -o "$tmp/compose.o"
 $CC ${CPPFLAGS:-} ${CFLAGS:-} $arch $repro -std=c11 -O2 $cflags -c "$files/duo_blit.c" -o "$tmp/blit.o"
 $CXX ${CPPFLAGS:-} ${CXXFLAGS:-} $arch $repro -std=c++17 -Os -c "$src/standalone/play-card/card.cpp" -o "$tmp/card.o"
