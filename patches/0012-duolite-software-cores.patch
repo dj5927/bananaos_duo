@@ -1,0 +1,33 @@
+diff --git a/buildroot/package/retroarch/Config.in b/buildroot/package/retroarch/Config.in
+--- a/buildroot/package/retroarch/Config.in
++++ b/buildroot/package/retroarch/Config.in
+@@ -17,3 +17,19 @@
+ if BR2_PACKAGE_RETROARCH
+ source "$BR2_EXTERNAL_BANANA_PATH/package/retroarch/cores.in"
++
++if BR2_BANANA_DUOLITE
++config BR2_PACKAGE_LIBRETRO_NESTOPIA
++	bool "libretro-nestopia (Nestopia UE)"
++	depends on BR2_INSTALL_LIBSTDCPP
++
++config BR2_PACKAGE_LIBRETRO_MESEN
++	bool "libretro-mesen"
++	depends on BR2_INSTALL_LIBSTDCPP
++	depends on BR2_TOOLCHAIN_HAS_THREADS
++
++config BR2_PACKAGE_LIBRETRO_BEETLE_PCE_FAST
++	bool "libretro-beetle-pce-fast"
++	depends on BR2_INSTALL_LIBSTDCPP
++	depends on BR2_TOOLCHAIN_HAS_THREADS
+ endif
++endif
+diff --git a/ui/src/settings.cpp b/ui/src/settings.cpp
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -392,4 +392,6 @@
+ 		{ "mame", "Arcade (MAME)", { { "mame2003_plus", "MAME 2003-Plus" }, { "mame2003", "MAME 2003" }, { "mame2010", "MAME 2010" }, { "mame", "MAME" } }, true },
+ 		{ "amstradcpc", "Amstrad CPC", { { "cap32", "Caprice32" }, { "crocods", "CrocoDS" } }, true },
++		{ "pcengine", "PC Engine", { { "mednafen_pce_fast", "Beetle PCE Fast" } }, true },
++		{ "pcenginecd", "PC Engine CD", { { "mednafen_pce_fast", "Beetle PCE Fast" } }, true },
+ 		{ "wii", "Wii", { { "dolphin", "Dolphin" } }, true },
+ 	};

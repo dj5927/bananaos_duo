@@ -64,7 +64,7 @@ def main():
     # Buildroot's source archives + license manifests. No build cache or /data.
     assert (args.legal/'manifest.csv').is_file(), 'Run make legal-info before packaging'
     archive = out/(name+'-sources.tar.gz')
-    excluded = {'.git', '.buildroot', '.duolite-prepared', '__pycache__', 'rc-obj', 'stock-menu-obj'}
+    excluded = {'.git', '.buildroot', '.duolite-prepared', 'openabl', '__pycache__', 'rc-obj', 'stock-menu-obj'}
     def source_filter(info):
         parts = Path(info.name).parts
         if any(part in excluded for part in parts): return None
@@ -73,6 +73,8 @@ def main():
         names = subprocess.check_output(['git', '-C', str(args.source), 'ls-files', '--cached', '--others', '--exclude-standard', '-z']).decode().split('\0')
         for name in names:
             if not name or name == '.duolite-prepared': continue
+            # SD-only release: the unused Android installer is not distributed.
+            if Path(name).parts[:4] == ('buildroot', 'board', 'duolite', 'openabl'): continue
             path = args.source/name
             if path.exists() or path.is_symlink(): tar.add(path, arcname='source/BananaLinux/'+name, recursive=False)
         tar.add(args.legal, arcname='source/legal-info')

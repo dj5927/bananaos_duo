@@ -14,6 +14,8 @@ This fork's Windows SD trial requires a device with working external SD boot. It
 
 SSH is off by default. In Settings → Network → File sharing → SSH password, set your own password, then enable SSH. Public keys in `banana/ssh/authorized_keys` remain supported; SSH key only removes the password. There is no shared default password.
 
+[PC Engine and optional NES cores (Korean)](docs/SOFTWARE-CORES-KO.md).
+
 ## Updates and recovery
 
 Open **Settings → System → Updates**. Leave **Test versions** enabled to see alpha releases from this repository. Downloading and installing are separate actions. Installation writes the inactive SD root slot, verifies its contents and only then changes the OpenABL boot entry. Restart to use the new version.

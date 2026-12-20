@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.0-alpha.64
+
+- Build Nestopia UE, Mesen and Beetle PCE Fast for Duo Lite’s ARMv8.0 CPU.
+- Add optional NES cores plus PC Engine and PC Engine CD shelves. Existing NES defaults and card settings are preserved.
+- Keep the existing native GLES presentation and the alpha.63 SSH authentication settings.
+
 ## 0.1.0-alpha.46
 
 - Initialize the upper touchscreen after panel power-up and expose both touchscreens to apps.

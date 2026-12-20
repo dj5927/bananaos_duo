@@ -4,7 +4,19 @@ Last reviewed: **2026-11-24**. This file records a dated snapshot; check GitHub,
 the device and local manifests before assuming a build is installed or published.
 Stable project rules live in [AGENTS.md](../AGENTS.md), not in this snapshot.
 
-## Versions and repositories
+## SD fork emulator update: 0.1.0-alpha.64
+
+On the dj5927 fork, alpha.63 is already published. Alpha.64 is a new source
+candidate. The local test image was composed from the published alpha.63 root
+and kernel/DTB plus three ARMv8.0 cores, an updated launcher and license
+notices. The packaged candidate passed file-backed alpha.63 updater/rollback
+and synthetic cart tests on stock ARM64 RetroArch under QEMU. The official
+GitHub Actions Buildroot build still needs to run independently; local test
+hashes are not asserted to match a future CI build. Physical display, buttons,
+sound and PC Engine CD with a real disc and BIOS are not verified. The release
+still requires a working external SD boot path.
+
+## Upstream versions and repositories (historical snapshot)
 
 | Item | Verified state |
 | --- | --- |

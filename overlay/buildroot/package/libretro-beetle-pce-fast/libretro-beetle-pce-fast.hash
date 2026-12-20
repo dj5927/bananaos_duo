@@ -1,0 +1,3 @@
+# SHA-256 for pinned upstream archive and notice.
+sha256  38d761d9fc71d87bbfe21d4599365910d34f9556fe836b3590418aba38e908ef  libretro-beetle-pce-fast-2e08e70fdb558ad865b738d48ffab5b03c4716e7.tar.gz
+sha256  a6996dcf0c334281f734560926e079b2dbbd5b78e81c0ca00a413ec01e1cd2fb  COPYING

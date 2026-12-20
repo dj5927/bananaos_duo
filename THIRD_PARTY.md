@@ -15,4 +15,8 @@ This repository is a port layer over [JorreFog/BananaLinux](https://github.com/J
 | BananaDS | Upstream package pin plus `tools/duolite/patches` in the prepared tree | GPL-3.0 and its dependencies' licenses |
 | RetroArch and added cores | Pinned upstream package recipes plus port packages | GPL for RetroArch/Citra/PPSSPP/Flycast/Dolphin/Caprice32; Genesis Plus GX and MAME 2003-Plus retain their original noncommercial licenses |
 
+| Nestopia UE | [libretro/nestopia](https://github.com/libretro/nestopia/tree/d613c2c38f6d30aea69394f62d26a45a8a0932dc) | GPL-2.0-or-later; original COPYING installed |
+| Mesen | [libretro/Mesen](https://github.com/libretro/Mesen/tree/db07fcfce64cb09e95b4c61bff39d94c457eeddb) with callback-order patch | GPL-3.0-or-later; original LICENSE installed |
+| Beetle PCE Fast | [libretro/beetle-pce-fast-libretro](https://github.com/libretro/beetle-pce-fast-libretro/tree/2e08e70fdb558ad865b738d48ffab5b03c4716e7) | GPL-2.0; original COPYING installed |
+
 Release source archives include the prepared OS source, port patches, Buildroot and its collected source archives and license manifests. Package recipes record the exact downloaded revisions. Local-source packages are included through the prepared tree, in addition to Buildroot's legal-info archive. No homebrew test binaries or commercial games are distributed with the firmware.
