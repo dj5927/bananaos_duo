@@ -1,0 +1,133 @@
+--- a/peel.c
++++ b/peel.c
+@@ -188,6 +188,16 @@
+     return v;
+ }
+ 
++#include "duo-route.h"
++static int duo_board(void) {
++    const char *v = getenv("PEEL_DUOLITE_FREEDRENO");
++    return v && !strcmp(v, "1");
++}
++static int plane_xrgb(const drmModePlane *p) {
++    for (uint32_t i=0; i<p->count_formats; i++)
++        if (p->formats[i]==DRM_FORMAT_XRGB8888) return 1;
++    return 0;
++}
+ static void drm_open(void) {
+     drm_fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+     if (drm_fd < 0) die("open /dev/dri/card0: %s", strerror(errno));
+@@ -198,34 +208,90 @@
+     if (drmSetClientCap(drm_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) || drmSetClientCap(drm_fd, DRM_CLIENT_CAP_ATOMIC, 1)) die("atomic KMS 안 됨");
+     drmModeRes *res = drmModeGetResources(drm_fd);
+     if (!res) die("drmModeGetResources");
+-    const char *top = envs("BANANA_TOP", "DSI-2");
+-    int n = 0; uint32_t used_crtc = 0;
+-    for (int i = 0; i < res->count_connectors && n < 2; i++) {
+-        drmModeConnector *c = drmModeGetConnector(drm_fd, res->connectors[i]);
+-        if (!c) continue;
+-        if (c->connection == DRM_MODE_CONNECTED && c->count_modes > 0) {
+-            struct screen *s = &scr[n];
+-            memset(s, 0, sizeof *s);
+-            snprintf(s->name, sizeof s->name, "%s-%u", drmModeGetConnectorTypeName(c->connector_type), c->connector_type_id);
+-            s->conn = c->connector_id; s->mode = c->modes[0];
+-            for (int m = 0; m < c->count_modes; m++) if (c->modes[m].type & DRM_MODE_TYPE_PREFERRED) { s->mode = c->modes[m]; break; }
+-            for (int e = 0; e < c->count_encoders && !s->crtc; e++) {
+-                drmModeEncoder *en = drmModeGetEncoder(drm_fd, c->encoders[e]);
+-                if (!en) continue;
+-                for (int k = 0; k < res->count_crtcs; k++)
+-                    if ((en->possible_crtcs & (1u << k)) && !(used_crtc & (1u << k))) { s->crtc = res->crtcs[k]; used_crtc |= 1u << k; s->blob = k; break; }
+-                drmModeFreeEncoder(en);
++    const int duo = duo_board();
++    drmModePlaneRes *pr = drmModeGetPlaneResources(drm_fd);
++    uint32_t duo_planes[2] = {0, 0};
++    if (duo) {
++        uint32_t masks[2]={0,0};
++        int active[2]={-1,-1}, seen[2]={0,0}, selected[2];
++        struct duo_plane_candidate candidates[128];
++        unsigned candidate_count=0;
++        if (!pr || res->count_crtcs<2 || res->count_crtcs>32)
++            die("Duo Lite: incompatible KMS resources");
++        for (uint32_t i=0; i<pr->count_planes; i++) {
++            drmModePlane *p=drmModeGetPlane(drm_fd,pr->planes[i]);
++            if (!p) continue;
++            const uint64_t type=prop_val(p->plane_id,DRM_MODE_OBJECT_PLANE,"type");
++            const int supported=plane_xrgb(p);
++            say("Duo KMS plane=%u mask=0x%x active=%u type=%llu XRGB=%d",
++                p->plane_id,p->possible_crtcs,p->crtc_id,(unsigned long long)type,supported);
++            if (supported && type==DRM_PLANE_TYPE_PRIMARY && candidate_count<128)
++                candidates[candidate_count++]=(struct duo_plane_candidate){p->plane_id,p->possible_crtcs,p->crtc_id};
++            drmModeFreePlane(p);
++        }
++        for (int i=0;i<res->count_connectors;i++) {
++            drmModeConnector *c=drmModeGetConnector(drm_fd,res->connectors[i]);
++            if (!c) continue;
++            const char *type=drmModeGetConnectorTypeName(c->connector_type);
++            int k=duo_panel_role(type,c->connector_type_id);
++            if (k>=0 && c->connection==DRM_MODE_CONNECTED && c->count_modes>0) {
++                if (seen[k]++) die("Duo Lite: duplicate panel role");
++                struct screen *p=&scr[k];
++                snprintf(p->name,sizeof p->name,"%s-%u",type,c->connector_type_id);
++                p->conn=c->connector_id; p->mode=c->modes[0];
++                for (int m=0;m<c->count_modes;m++)
++                    if (c->modes[m].type&DRM_MODE_TYPE_PREFERRED) {p->mode=c->modes[m];break;}
++                for (int q=0;q<c->count_encoders;q++) {
++                    drmModeEncoder *e=drmModeGetEncoder(drm_fd,c->encoders[q]);
++                    if (!e) continue;
++                    masks[k]|=e->possible_crtcs;
++                    if (c->encoder_id==e->encoder_id)
++                        for (int j=0;j<res->count_crtcs;j++)
++                            if (res->crtcs[j]==e->crtc_id) active[k]=j;
++                    drmModeFreeEncoder(e);
++                }
+             }
+-            if (s->crtc) n++;
++            drmModeFreeConnector(c);
+         }
+-        drmModeFreeConnector(c);
++        say("Duo KMS DSI-1 mask=0x%x active=%d DP-1 mask=0x%x active=%d",
++            masks[0],active[0],masks[1],active[1]);
++        if (!seen[0] || !seen[1] || !duo_route_all(masks,active,res->crtcs,res->count_crtcs,
++              candidates,candidate_count,selected,duo_planes))
++            die("Duo Lite: no distinct XRGB8888 primary-plane pair for DSI-1/DP-1");
++        for (int k=0;k<2;k++) {
++            scr[k].blob=selected[k];
++            scr[k].crtc=res->crtcs[selected[k]];
++        }
++    } else {
++        const char *top = envs("BANANA_TOP", "DSI-2");
++        int n = 0; uint32_t used_crtc = 0;
++        for (int i = 0; i < res->count_connectors && n < 2; i++) {
++            drmModeConnector *c = drmModeGetConnector(drm_fd, res->connectors[i]);
++            if (!c) continue;
++            if (c->connection == DRM_MODE_CONNECTED && c->count_modes > 0) {
++                struct screen *s = &scr[n];
++                memset(s, 0, sizeof *s);
++                snprintf(s->name, sizeof s->name, "%s-%u", drmModeGetConnectorTypeName(c->connector_type), c->connector_type_id);
++                s->conn = c->connector_id; s->mode = c->modes[0];
++                for (int m = 0; m < c->count_modes; m++) if (c->modes[m].type & DRM_MODE_TYPE_PREFERRED) { s->mode = c->modes[m]; break; }
++                for (int e = 0; e < c->count_encoders && !s->crtc; e++) {
++                    drmModeEncoder *en = drmModeGetEncoder(drm_fd, c->encoders[e]);
++                    if (!en) continue;
++                    for (int k = 0; k < res->count_crtcs; k++)
++                        if ((en->possible_crtcs & (1u << k)) && !(used_crtc & (1u << k))) { s->crtc = res->crtcs[k]; used_crtc |= 1u << k; s->blob = k; break; }
++                    drmModeFreeEncoder(en);
++                }
++                if (s->crtc) n++;
++            }
++            drmModeFreeConnector(c);
++        }
++        if (n < 2) die("연결된 패널이 2개가 아님 (%d)", n);
++        if (strcmp(scr[0].name, top)) { struct screen t = scr[0]; scr[0] = scr[1]; scr[1] = t; }   // 위 = 이름이 맞는 것, 없으면 두 번째
+     }
+-    if (n < 2) die("연결된 패널이 2개가 아님 (%d)", n);
+-    if (strcmp(scr[0].name, top)) { struct screen t = scr[0]; scr[0] = scr[1]; scr[1] = t; }   // 위 = 이름이 맞는 것, 없으면 두 번째
+-    drmModePlaneRes *pr = drmModeGetPlaneResources(drm_fd);
+     for (int k = 0; k < 2; k++) {
+         struct screen *s = &scr[k]; unsigned idx = s->blob; s->blob = 0;
+-        for (uint32_t i = 0; pr && i < pr->count_planes && !s->plane; i++) {
++        if (duo) s->plane = duo_planes[k];
++        for (uint32_t i = 0; !duo && pr && i < pr->count_planes && !s->plane; i++) {
+             drmModePlane *p = drmModeGetPlane(drm_fd, pr->planes[i]);
+             if (!p) continue;
+             if ((p->possible_crtcs & (1u << idx)) && prop_val(p->plane_id, DRM_MODE_OBJECT_PLANE, "type") == DRM_PLANE_TYPE_PRIMARY) s->plane = p->plane_id;

@@ -1,0 +1,13 @@
+config BR2_PACKAGE_PEEL_DUO_DISPLAY_TEST
+	bool "Peel 3DS synthetic Duo Lite display test"
+	depends on BR2_aarch64
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_PACKAGE_MESA3D_ADRENO
+	depends on BR2_PACKAGE_ALSA_LIB
+	depends on BR2_PACKAGE_FREETYPE
+	depends on BR2_PACKAGE_LIBDRM
+	depends on BR2_PACKAGE_LIBPNG
+	help
+	  Build the native Peel frontend and a synthetic graphics pattern
+	  for the Retroid Pocket Duo Lite. This test is not a 3DS emulator;
+	  it does not load ROMs, BIOS, firmware, keys or user content.

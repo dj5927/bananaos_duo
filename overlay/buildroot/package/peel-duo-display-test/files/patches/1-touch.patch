@@ -1,0 +1,36 @@
+--- a/peel.c
++++ b/peel.c
+@@ -38,6 +38,7 @@
+ #include <unistd.h>
+ #include <linux/input.h>
+ #include <linux/dma-buf.h>
++#include "duo_touch.h"
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
+ #include <drm_fourcc.h>
+@@ -1061,6 +1062,13 @@
+ // 터치 위치를 프레임 픽셀로 (3DS 아래 화면 안으로 잘라서). 1 = 됨
+ static int touch_frame(double *fx, double *fy) {
+     int sx, sy, sw, sh, dx, dy, dw, dh; screen_rect(1, &sx, &sy, &sw, &sh); panel_rect(1, &dx, &dy, &dw, &dh);
++    const char *duo = getenv("PEEL_DUOLITE_FREEDRENO");
++    if (duo && strcmp(duo, "1") == 0) {
++        *fx = sx; *fy = sy;
++        return duo_lower_touch(t_x, t_y, t_minx, t_maxx, t_miny, t_maxy,
++                               scr[1].mode.hdisplay, scr[1].mode.vdisplay,
++                               sx, sy, sw, sh, fx, fy);
++    }
+     double px = (double)(t_x - t_minx) / (t_maxx - t_minx) * (PW - 1), py = (double)(t_y - t_miny) / (t_maxy - t_miny) * (PH - 1);
+     *fx = sx + (px - dx) / dw * sw; *fy = sy + (py - dy) / dh * sh;
+     *fx = *fx < sx ? sx : *fx > sx + sw - 1 ? sx + sw - 1 : *fx; *fy = *fy < sy ? sy : *fy > sy + sh - 1 ? sy + sh - 1 : *fy;
+@@ -1072,7 +1080,10 @@
+     if (dev == RETRO_DEVICE_ANALOG && idx < 2 && id < 2) { int a = have_auto && idx == 0 ? auto_stick(id) : 0; return a ? (int16_t)a : idx ? (id ? mapped.ry : mapped.rx) : id ? mapped.y : mapped.x; }
+     if (dev == RETRO_DEVICE_POINTER) {
+         int ax = 0, ay = 0, at = have_auto && auto_on(20, &ax, &ay);
+-        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return (t_down && !menu_touch_block) || at;
++        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) {
++            double x, y;
++            return at || (t_down && !menu_touch_block && touch_frame(&x, &y));
++        }
+         // 아래 패널 전체 = 3DS 아래 화면. 코어는 프레임 전체(400x480)를 -0x7fff..0x7fff 로 받는다
+         double fx, fy;
+         if (at) { int sx, sy, sw, sh; screen_rect(1, &sx, &sy, &sw, &sh); fx = sx + (ax + 0.5) * sw / 320.0; fy = sy + (ay + 0.5) * sh / 240.0; }

@@ -1,0 +1,40 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Uses stock BananaOS non-RetroArch display handoff. No game input or emulator.
+set -eu
+umask 077
+[ "$(cat /etc/banana/board)" = duolite ] || exit 2
+run=/usr/libexec/banana
+p=/data/banana/peel-display-test
+[ ! -L "$p" ] || exit 2
+mkdir -p "$p"
+log=$(mktemp -d "$p/run.XXXXXX")
+tmp=$(mktemp -d /run/peel-duo-display.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 143' HUP INT TERM
+exec >"$log/result.log" 2>&1
+echo 'Duo Lite Peel 3DS Display Test (synthetic; no emulation)'
+unset LD_PRELOAD LD_LIBRARY_PATH LIBGL_ALWAYS_SOFTWARE EGL_PLATFORM
+export PEEL_DUOLITE_FREEDRENO=1 BANANA_TOUCH=4c80000.i2c BANANA_TOP=DSI-1
+export PEEL_NOAUDIO=1 PEEL_MENU_LANGUAGE=ko PEEL_MENU_STYLE=classic
+export PEEL_VOLUME_INDICATOR=0 PEEL_QUICK_SAVE=0 PEEL_QUICK_LOAD=0
+export PEEL_SAVE="$tmp/save" PEEL_SYSTEM="$tmp/system" PEEL_SHOTS="$tmp/shots"
+export PEEL_OPTS="$tmp/opts.cfg" PEEL_GAME_SETTINGS="$tmp/game.cfg" PEEL_FRAMES=3600
+export MESA_SHADER_CACHE_DIR="$tmp/mesa" PEEL_LOG="$log/frontend.log"
+mkdir -p "$PEEL_SAVE" "$PEEL_SYSTEM" "$PEEL_SHOTS" "$MESA_SHADER_CACHE_DIR"
+if ! timeout 12 "$run/peel-duo-display-probe" /dev/dri/card0 >"$log/probe.log" 2>&1; then
+    cat "$log/probe.log"
+    exit 3
+fi
+bit() {
+    val=$(grep -m1 "^$1: scanout row order=" "$log/probe.log" | cut -d= -f2)
+    case "$val" in logical-top-first) printf 0;; logical-bottom-first) printf 1;; *) return 1;; esac
+}
+PEEL_DUOLITE_ROWS="$(bit DSI-1)$(bit DP-1)" || exit 4
+case "$PEEL_DUOLITE_ROWS" in [01][01]) ;; *) exit 4;; esac
+export PEEL_DUOLITE_ROWS
+echo "panel row order $PEEL_DUOLITE_ROWS"
+rc=0
+timeout -k 3 85 "$run/peel-duo-display" "$run/peel-duo-display-pattern.so" "/usr/share/banana/apps/Peel 3DS Display Test.peelqa" || rc=$?
+echo "frontend exit=$rc"
+exit "$rc"

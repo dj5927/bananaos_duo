@@ -20,6 +20,7 @@ test: prepare
 	python3 tests/test-secure-ssh-and-summary.py
 	python3 tests/test-slopetanium.py
 	python3 tests/test-touch.py
+	python3 tests/test-peel-duo-display.py
 	bash build/source/ui/tests/update-apply.sh
 	python3 build/source/system/bananad/tests/test-duolite-hardware.py
 	python3 build/source/tools/duolite/test-clock.py
