@@ -3,6 +3,10 @@
 # Catch each GUI interpreter start, including the old launcher's restart loop.
 case "$1" in
     pugwash|*/pugwash)
+        # Pugwash honors config.json first and LANG only as the fallback.
+        # Scope the preference to this GUI process, not to launched ports.
+        . /usr/libexec/banana/duolite-app-language
+        if duolite_app_uses_korean; then export LANG=ko_KR.UTF-8; fi
         _banana_pm=$(dirname "$(readlink -f "$1")")
         if [ -f "$_banana_pm/device_info.txt" ]; then
             export controlfolder="$_banana_pm"

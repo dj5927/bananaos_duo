@@ -7,7 +7,15 @@ P=/data/roms/ports
 mkdir -p "$D/conf" "$HOME" "$P" /data/store/apps /data/store/tiles
 exec >>"$D/log.txt" 2>&1
 # Seed only a missing installation; firmware updates preserve app updates.
-S=$(/usr/libexec/banana/slopetanium-seed)
+. /usr/libexec/banana/duolite-app-language
+if ! S=$(/usr/libexec/banana/slopetanium-seed); then
+    if duolite_app_uses_korean; then
+        printf '%s\n' 'Slopetanium을 시작하지 못했어요. 앱 설정을 지우지 말고 설치 상태를 확인해 주세요.' >&2
+    else
+        printf '%s\n' 'Could not start Slopetanium. Check its installation without deleting app settings.' >&2
+    fi
+    exit 1
+fi
 C="$S/slopetanium"
 export SLOP_CONF_DIR="$D/conf" SLOP_SELF_APPS_DIR="$D/packages" SLOP_SELF_SHORTCUTS_DIR="$D/.entries"
 export SLOP_APPS_DIR=/data/store/apps SLOP_APP_SHORTCUTS_DIR=/data/store/tiles
@@ -15,7 +23,13 @@ export controlfolder="$P/PortMaster"
 # A fresh card gets the original, checksum-pinned upstream package. Existing
 # installations and all PortMaster self-updates are left intact.
 if [ ! -f "$controlfolder/harbourmaster" ]; then
-    /usr/libexec/banana/slopetanium-portmaster-bootstrap || echo 'PortMaster unavailable: native apps remain usable; reopen with Wi-Fi to retry.'
+    if ! /usr/libexec/banana/slopetanium-portmaster-bootstrap; then
+        if duolite_app_uses_korean; then
+            printf '%s\n' 'PortMaster를 준비하지 못했어요. 네이티브 앱은 계속 쓸 수 있어요. Wi-Fi에 연결한 뒤 다시 열어 주세요.'
+        else
+            printf '%s\n' 'PortMaster unavailable: native apps remain usable; reopen with Wi-Fi to retry.'
+        fi
+    fi
 fi
 if [ -f "$controlfolder/control.txt" ]; then
     set +e

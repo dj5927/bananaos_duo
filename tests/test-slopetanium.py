@@ -4,6 +4,8 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -50,5 +52,50 @@ class Integration(unittest.TestCase):
         conf=(ROOT/'build/source/system/rootfs/etc/banana/systems.conf').read_text()
         self.assertIn('[slopetanium]',conf)
         self.assertNotIn('[rocknixdsstore]',conf)
+
+    def test_locale_helper_uses_last_card_language_then_firmware_default(self):
+        helper = HELPER.with_name('duolite-app-language')
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            card, defaults = p/'card', p/'defaults'
+            defaults.write_text('language = KO_KR\n')
+            cases = [
+                ('# language = en\nnot_language = en\n', True),
+                ('language = en\nlanguage = ko # inline\r\n', True),
+                ('language = ko\nlanguage = en\n', False),
+                ('language = zh-cn\n', False),
+                ('language = $(touch ' + str(p/'would-run') + ')\n', False),
+            ]
+            for conf, expected in cases:
+                card.write_text(conf)
+                result = subprocess.run(['bash', '-c',
+                    '. "$1"; duolite_app_uses_korean "$2" "$3"',
+                    'locale-test', str(helper), str(card), str(defaults)])
+                self.assertEqual(result.returncode, 0 if expected else 1)
+                self.assertEqual(card.read_text(), conf.replace('\r\n', '\n'))
+            self.assertFalse((p/'would-run').exists())
+
+    def test_pugwash_wrapper_sets_korean_for_the_gui_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Path(tmp)
+            helper = HELPER.with_name('duolite-app-language')
+            mock = r/'python-entry'
+            mock.write_text('#!/bin/sh\nprintf "%s|%s\\n" "$LANG" "$1"\n')
+            mock.chmod(0o755)
+            cfg = r/'banana-settings'
+            cfg.write_text('language = ko\n')
+            wrapper = (ROOT/'overlay/system/rootfs/usr/share/banana/portmaster/bin/python3').read_text()
+            wrapper = wrapper.replace('/usr/libexec/banana/duolite-app-language', str(helper))
+            wrapper = wrapper.replace('if duolite_app_uses_korean;', 'if duolite_app_uses_korean ' + str(cfg) + ' /dev/null;')
+            wrapper = wrapper.replace('exec /usr/bin/python3', 'exec ' + str(mock))
+            path = r/'launcher'
+            path.write_text(wrapper)
+            env = os.environ | {'LANG':'C.UTF-8'}
+            for program, lang in [('pugwash','ko_KR.UTF-8'),('other-script.py','C.UTF-8')]:
+                answer = subprocess.check_output(['bash',str(path),program], env=env, text=True)
+                self.assertEqual(answer.strip(), lang + '|' + program)
+            cfg.write_text('language = en\n')
+            self.assertEqual(subprocess.check_output(['bash',str(path),'pugwash'], env=env, text=True).strip(), 'C.UTF-8|pugwash')
+            self.assertEqual(cfg.read_text(), 'language = en\n')
 
 if __name__=='__main__': unittest.main()
