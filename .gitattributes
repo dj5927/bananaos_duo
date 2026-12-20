@@ -1,2 +1,5 @@
 # Unified-diff context intentionally starts with a space before source tabs.
 *.patch -whitespace
+
+# Some translated prefix fragments intentionally end with spaces.
+overlay/ui/assets/lang/ko.tsv whitespace=-blank-at-eol

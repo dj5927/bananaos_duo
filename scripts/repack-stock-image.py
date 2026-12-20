@@ -2,6 +2,7 @@
 """Create a fresh Duo Lite SD image file from verified alpha.61 data; never a disk."""
 import argparse, binascii, hashlib, os, re, shutil, stat, struct, subprocess, tempfile, uuid
 from pathlib import Path
+from duo_boot_fat import assert_duo_boot_fat
 
 LBA=512
 BASIC=uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
@@ -125,8 +126,9 @@ def main():
             assert sectors_per_cluster and not sectors_per_cluster & (sectors_per_cluster-1)
             fat=td/'sd-only-boot.vfat'
             with fat.open('xb') as fs: fs.truncate(boot1-boot0)
-            subprocess.run(['mformat','-i',str(fat),'-F','-c',str(sectors_per_cluster),
-                            '-v','BANANA-BOOT','::'],check=True)
+            subprocess.run(['mkfs.fat','-a','-F','16','-s',str(sectors_per_cluster),
+                            '-R','8','-n','BANANA-BOOT',str(fat)],check=True)
+            assert_duo_boot_fat(fat, offset=0)
             subprocess.run(['mcopy','-s','-i',str(fat),*[str(files/n) for n in ('Image','dtbs','loader')],'::/'],check=True)
             assert subprocess.check_output(['mtype','-i',str(fat),BLS])==updated
             assert fatfiles(fat)==original_assets, 'unexpected kernel or DTB change'
