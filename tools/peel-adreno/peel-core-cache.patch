@@ -1,15 +1,7 @@
 diff --git a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
 --- a/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
 +++ b/src/video_core/renderer_opengl/gl_shader_disk_cache.cpp
-@@ -6,6 +6,7 @@
- // Licensed under GPLv2 or any later version
- // Refer to the misc/licenses/gplv2.txt file included.
- 
-+#include <cstdlib>
- #include <cstring>
- #if defined(__linux__) && !defined(HAVE_LIBRETRO_VFS)
- #include <fcntl.h>
-@@ -735,6 +736,14 @@ std::string ShaderDiskCache::GetTransferableDir() const {
+@@ -953,6 +953,14 @@ std::string ShaderDiskCache::GetTransferableDir() const {
  }
  
  std::string ShaderDiskCache::GetPrecompiledDir() const {
