@@ -1,0 +1,200 @@
+--- a/ui/src/scanout.h
++++ b/ui/src/scanout.h
+@@ -4,9 +4,121 @@
+ #include <cstddef>
+ #include <cstdlib>
+ #include <vector>
++#include <utility>
+ 
+ namespace banana
+ {
++	// Cache the native-pixel -> logical-source map. The two scanout buffers
++	// still alternate under KMS control; this helper owns no buffer or fence.
++	// On a broad repaint keep the original full projection. Small/streaky
++	// changes are common while scrolling or moving a selection.
++	inline bool broadScanoutDamage(int x0, int y0, int x1, int y1, int sw, int sh)
++	{
++		return (int64_t)(x1 - x0) * (y1 - y0) * 4 >= (int64_t)sw * sh * 3;
++	}
++
++	class ScanoutMap
++	{
++		int w = 0, h = 0, turn = 0, srcW = 0, srcH = 0;
++		bool sideways = false;
++		std::vector<int> columns, rows;
++
++		static std::pair<int, int> range(const std::vector<int>& map, int lo, int hi)
++		{
++			int start = (int)map.size(), end = 0;
++			for (int i = 0; i < (int)map.size(); i++)
++				if (map[i] >= lo && map[i] < hi)
++				{
++					start = std::min(start, i);
++					end = i + 1;
++				}
++			return {start, end};
++		}
++
++		void rectangle(uint8_t* dst, size_t pitch, const uint32_t* src,
++		               int x0, int y0, int x1, int y1) const
++		{
++			for (int y = y0; y < y1; y++)
++			{
++				auto row = reinterpret_cast<uint32_t*>(dst + (size_t)y * pitch);
++				for (int x = x0; x < x1; x++)
++					row[x] = rows[y] >= 0 && columns[x] >= 0 ? src[(size_t)rows[y] + columns[x]] : 0;
++			}
++		}
++
++	public:
++		// Returns true on a geometry change: caller must invalidate both buffers.
++		bool configure(int width, int height, int rotation, int sw, int sh)
++		{
++			if (w == width && h == height && turn == rotation && srcW == sw && srcH == sh)
++				return false;
++			w = width; h = height; turn = rotation; srcW = sw; srcH = sh;
++			if (width <= 0 || height <= 0 || sw <= 0 || sh <= 0)
++			{
++				columns.clear(); rows.clear();
++				return true;
++			}
++			sideways = rotation == 90 || rotation == 270;
++			int ow = sideways ? height : width, oh = sideways ? width : height;
++			int fw = ow, fh = (int)((int64_t)ow * sh / sw);
++			if (fh > oh) { fh = oh; fw = (int)((int64_t)oh * sw / sh); }
++			// Rounded logical widths (1707x960 -> 1920x1080) need one common
++			// scale. Scaling X by 1707/1920 but Y by 960/1080 changes which
++			// dither columns get duplicated partway across the panel: a bright seam.
++			const bool uniformScale = std::abs(fw - ow) <= 1 && std::abs(fh - oh) <= 1 &&
++				std::abs((int64_t)sw * oh - (int64_t)sh * ow) * 1000 <= (int64_t)sh * ow;
++			if (uniformScale) { fw = ow; fh = oh; }
++			fw = std::max(fw, 1); fh = std::max(fh, 1);
++			int left = (ow - fw) / 2, top = (oh - fh) / 2;
++			auto sourceX = [&](int at, int span) {
++				return std::min(sw - 1, (int)((int64_t)at * (uniformScale ? sh : sw) / (uniformScale ? oh : span)));
++			};
++			columns.assign(width, -1); rows.assign(height, -1);
++			for (int x = 0; x < width; x++)
++			{
++				int at = rotation == 90 || rotation == 180 ? width - 1 - x : x;
++				at -= sideways ? top : left;
++				int span = sideways ? fh : fw;
++				if (at >= 0 && at < span)
++					columns[x] = sideways ? (int)((int64_t)at * sh / span) * sw : sourceX(at, span);
++			}
++			for (int y = 0; y < height; y++)
++			{
++				int at = rotation == 180 || rotation == 270 ? height - 1 - y : y;
++				at -= sideways ? left : top;
++				int span = sideways ? fw : fh;
++				if (at >= 0 && at < span)
++					rows[y] = sideways ? sourceX(at, span) : (int)((int64_t)at * sh / span) * sw;
++			}
++
++			return true;
++		}
++
++		void full(uint8_t* dst, size_t pitch, const uint32_t* src) const
++		{
++			if (!columns.empty() && !rows.empty()) rectangle(dst, pitch, src, 0, 0, w, h);
++		}
++
++		// Project only source damage, including rotation and any duplicated
++		// nearest-neighbour pixels. Black borders were initialized by full().
++		void damage(uint8_t* dst, size_t pitch, const uint32_t* src,
++		            int x0, int y0, int x1, int y1) const
++		{
++			x0 = std::max(0, x0); y0 = std::max(0, y0);
++			x1 = std::min(srcW, x1); y1 = std::min(srcH, y1);
++			if (x0 >= x1 || y0 >= y1) return;
++			if (x0 == 0 && y0 == 0 && x1 == srcW && y1 == srcH)
++			{
++				full(dst, pitch, src);
++				return;
++			}
++			auto x = sideways ? range(columns, y0 * srcW, y1 * srcW) : range(columns, x0, x1);
++			auto y = sideways ? range(rows, x0, x1) : range(rows, y0 * srcW, y1 * srcW);
++			if (x.first < x.second && y.first < y.second)
++				rectangle(dst, pitch, src, x.first, y.first, x.second, y.second);
++		}
++	};
++
+ 	// Fit a logical canvas into a native panel, with clockwise rotation and black borders.
+ 	inline void fitScanout(uint8_t* dst, size_t pitch, int width, int height, int rotation,
+ 		const uint32_t* src, int sw, int sh)
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -4,6 +4,7 @@
+ #include <cstdint>
+ #include <string>
+ #include "colors.h"
++#include "scanout.h"
+ 
+ namespace banana
+ {
+@@ -70,7 +71,16 @@
+ 
+ 	private:
+ 		struct Buf { uint32_t handle = 0, fb = 0, pitch = 0; uint64_t size = 0; uint8_t* map = nullptr; };
+-		struct Panel { uint32_t conn = 0, crtc = 0; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; int width = 0, height = 0, rotation = 0; };
++		struct Panel {
++			uint32_t conn = 0, crtc = 0;
++			uint8_t mode[68];
++			Buf buf[2];
++			int front = 0;
++			Damage missed[2];
++			int width = 0, height = 0, rotation = 0;
++			ScanoutMap fitted;
++			bool fittedValid[2] = {};
++		};
+ 		int fd = -1, W = 0, H = 0, pending = 0, leased = -1;
+ 		bool menuOwnsLeased = false;
+ 		int canvasW[2] = {};
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -349,10 +349,14 @@
+ 		drmSetMaster(fd);
+ 		if (leased < 0) planesUpright(fd);
+ 		for (int s = 0; s < 2; s++)
+-			if (s != leased && drmModeSetCrtc(fd, p[s].crtc, p[s].buf[p[s].front].fb, 0, 0, &p[s].conn, 1, (drmModeModeInfo*)p[s].mode)) {
++		{
++			if (s == leased) continue;
++			p[s].fittedValid[0] = p[s].fittedValid[1] = false;
++			if (drmModeSetCrtc(fd, p[s].crtc, p[s].buf[p[s].front].fb, 0, 0, &p[s].conn, 1, (drmModeModeInfo*)p[s].mode)) {
+ 				failedSets++;
+ 				fprintf(stderr, "banana-ui: display: screen %d initial/restore modeset failed: %s\n", s, strerror(errno));
+ 			}
++		}
+ 		pending = 0;
+ 	}
+ 
+@@ -368,6 +372,7 @@
+ 			for (int b = 0; b < 2; b++)
+ 				if (pn.buf[b].map) memset(pn.buf[b].map, 0, pn.buf[b].size);
+ 			pn.front = 0;
++			pn.fittedValid[0] = pn.fittedValid[1] = false;
+ 			pn.missed[0] = Damage();
+ 			pn.missed[1] = Damage();
+ 			drmSetMaster(fd);
+@@ -468,7 +473,20 @@
+ 			// only the columns that changed: the scanout buffer is uncached, every byte written costs
+ 			size_t n = (size_t)(d.x1 - d.x0) * 4;
+ 			if (pn.rotation || pn.width != sw || pn.height != H)
+-				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H);
++			{
++				if (pn.fitted.configure(pn.width, pn.height, pn.rotation, sw, H))
++					pn.fittedValid[0] = pn.fittedValid[1] = false;
++				if (!pn.fittedValid[back] || broadScanoutDamage(d.x0, d.y0, d.x1, d.y1, sw, H))
++				{
++					// Initialize all pixels after mode/blank/restore. Keep the stock
++					// full-frame traversal for a broad repaint as well.
++					fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H);
++					pn.fittedValid[back] = true;
++				}
++				else
++					// d includes what the previous pageflip's other buffer missed.
++					pn.fitted.damage(bf.map, bf.pitch, screens[s], d.x0, d.y0, d.x1, d.y1);
++			}
+ 			else
+ 				for (int y = d.y0; y < d.y1; y++)
+ 					memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, screens[s] + (size_t)y * sw + d.x0, n);
