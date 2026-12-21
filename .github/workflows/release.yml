@@ -47,13 +47,16 @@ jobs:
         shell: bash
         run: |
           set +e
-          make release 2>&1 | tee "$RUNNER_TEMP/duolite-release.log"
+          # Check the previously failing core first; both commands share /work/native.
+          {
+            sh scripts/build.sh libretro-kairo98 && make release
+          } 2>&1 | tee "$RUNNER_TEMP/duolite-release.log"
           result=${PIPESTATUS[0]}
           set -e
           if (( result != 0 )); then
             {
               printf '### Duo Lite firmware build failed (exit %s)\n\n```text\n' "$result"
-              grep -Ei 'fatal error:|error:|undefined reference|no space left|no rule to make target|patch failed|malformed patch|hash mismatch|checksum mismatch|404 not found|^make(\[[0-9]+\])?: \*\*\*' "$RUNNER_TEMP/duolite-release.log" | tail -40 || true
+              grep -Ei 'fatal error:|error:|no such file or directory|command not found|undefined reference|no space left|no rule to make target|patch failed|malformed patch|hash mismatch|checksum mismatch|404 not found|^make(\[[0-9]+\])?: \*\*\*' "$RUNNER_TEMP/duolite-release.log" | tail -40 || true
               printf '\n--- Final build output ---\n'
               tail -45 "$RUNNER_TEMP/duolite-release.log"
               printf '\n```\n'
