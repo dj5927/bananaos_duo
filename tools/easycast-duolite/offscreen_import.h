@@ -5,6 +5,10 @@
 #include <gbm.h>
 #include <vulkan/vulkan.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum duo_import_status {
     DUO_IMPORT_OK,
     DUO_IMPORT_ARGUMENT,
@@ -43,5 +47,9 @@ int duo_import_layout_valid(unsigned width, unsigned height, unsigned pitch,
                             unsigned offset, uint64_t bytes, uint64_t required);
 int duo_import_memory_index(uint32_t image_mask, uint32_t fd_mask,
                             const VkPhysicalDeviceMemoryProperties *properties);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

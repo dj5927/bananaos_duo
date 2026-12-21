@@ -4,6 +4,10 @@
 
 /* One paired presentation transaction, serialized by its owner. This module
  * doesn't call Vulkan/DRM or close any descriptor except via injected ops. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum duo_sync_result {
     DUO_SYNC_ACCEPTED = 0,
     DUO_SYNC_RETRY = 1,
@@ -35,5 +39,9 @@ enum duo_sync_result duo_present_ready(struct duo_fence_pair *pair,
                                        const struct duo_fence_ops *ops);
 int duo_import_old(struct duo_fence_pair *pair, const struct duo_fence_ops *ops,
                    unsigned panel);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

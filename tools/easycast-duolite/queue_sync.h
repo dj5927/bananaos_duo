@@ -4,6 +4,10 @@
 
 #include <vulkan/vulkan.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 enum duo_queue_result {
     DUO_QUEUE_FD_READY,
     DUO_QUEUE_ALREADY_SIGNALED, /* Valid Vulkan -1 export, not a physical FD proof. */
@@ -39,5 +43,9 @@ int duo_queue_take_fd(struct duo_queue_ticket *ticket);
  * work has completed. On device error, the owner must recover/tear down
  * the device, not reuse resources or submit this ticket again. */
 enum duo_queue_result duo_queue_try_drain(VkDevice device, struct duo_queue_ticket *ticket);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

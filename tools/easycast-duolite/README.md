@@ -136,3 +136,8 @@ or any supported emulator route.
 
 References: [Vulkan SYNC_FD export](https://docs.vulkan.org/refpages/latest/refpages/source/VkSemaphoreGetFdInfoKHR.html)
 and [Linux DMA-BUF](https://docs.kernel.org/driver-api/dma-buf.html).
+
+The isolated C helpers expose C linkage to the future C++ EasyCast presenter.
+`sh test-cpp-handoff.sh` links all four modules from a C++17 caller, exercising
+only no-driver inputs. The as-built standalone emulator, game boot, real
+Adreno images/fences and paired KMS output remain unverified.
