@@ -1,0 +1,260 @@
+diff --git a/ui/assets/lang/ko.tsv b/ui/assets/lang/ko.tsv
+index 5378082..c2ca43c 100644
+--- a/ui/assets/lang/ko.tsv
++++ b/ui/assets/lang/ko.tsv
+@@ -4052,3 +4052,4 @@ settings		Input level	입력 레벨
+ settings		Slopetanium	Slopetanium
+ settings		PortMaster	PortMaster
+ settings		Ports	Ports
++menu		Platform defaults	기본설정
+diff --git a/ui/rnds/RndsUI.cpp b/ui/rnds/RndsUI.cpp
+index dccccf0..0491694 100644
+--- a/ui/rnds/RndsUI.cpp
++++ b/ui/rnds/RndsUI.cpp
+@@ -1404,7 +1404,7 @@ namespace rnds
+ 		}
+ 		// a chip's width, at most FACE_MAX (a longer label, a translation, scrolls in it: drawFace)
+ 		static constexpr float FACE_MAX = 196;
+-		float faceW(const Face& f) { return std::min(FACE_MAX, f.kind == 2 ? 3 + 12 + line(f.label, tFace()).width + 12 + 3 : 3 + 12 + kbdW(f.kbd) + 8 + line(f.label, tFace()).width + 12 + 3); }
++		float faceW(const Face& f) { return std::min(FACE_MAX, (f.kind == 2 || f.kbd.empty()) ? 3 + 12 + line(f.label, tFace()).width + 12 + 3 : 3 + 12 + kbdW(f.kbd) + 8 + line(f.label, tFace()).width + 12 + 3); }
+ 
+ 		Geo geometry()
+ 		{
+@@ -1450,6 +1450,12 @@ namespace rnds
+ 			{
+ 				g.left = Face{ "Y", "Fav", sys(ui->mSys).fav ? 1 : 0, ACT_FAV };
+ 				g.right = Face{ "X", "Edit", 0, ACT_HOME_EDIT };
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++				// Keep layout editing accessible by touch. The X hint moves
++				// to the center for platforms with an existing defaults row.
++				if (src->homePlatformDefaultsTrial(ui->mSys))
++					g.right = Face{ "", "Edit", 0, ACT_HOME_EDIT };
++#endif
+ 			}
+ 			else if (v == LIBRARY)
+ 			{
+@@ -2013,7 +2019,7 @@ namespace rnds
+ 			drawBox(faceBox(f.kind, pressed), x + dx, 422 + dx, w, 40);
+ 			Color lc = f.kind == 1 ? P.favInk : (f.kind == 2 ? MUTED : INK);
+ 			float lx = x + 15 + dx;
+-			if (f.kind != 2)
++			if (f.kind != 2 && !f.kbd.empty())
+ 			{
+ 				float kw = kbdW(f.kbd);
+ 				drawBox(kbdBox(), lx, 430.5f + dx, kw, 23);
+diff --git a/ui/rnds/RndsUI.h b/ui/rnds/RndsUI.h
+index 4a8526e..d825043 100644
+--- a/ui/rnds/RndsUI.h
++++ b/ui/rnds/RndsUI.h
+@@ -86,6 +86,9 @@ namespace rnds
+ 		virtual void launch(int game) = 0;		// the ready screen's game (library index)
+ 		virtual void toggleSystemFav(int sys) = 0;
+ 		virtual void toggleGameFav(int game) = 0;
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++		virtual bool homePlatformDefaultsTrial(int) { return false; }
++#endif
+ 		virtual int resumeGame(int sys) = 0;	// library index of the system's resume game, opening that list; -1 none
+ 		virtual void cue(const std::string& /*name*/) {}	// a theme sound for a moment of an animation ("insert")
+ 		// the library with no games: what the bubble says ("No games yet") and the hint under it ("Copy .nds files to
+diff --git a/ui/src/main.cpp b/ui/src/main.cpp
+index e600438..9937e1a 100644
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -198,6 +198,46 @@ struct Host : Library
+ 	bool topMotion() override { return motion; }
+ 	std::string batteryShown = "icon";		// "icon", or "text": the percentage too
+ 	std::string batteryMode() override { return batteryShown; }
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++	Settings* trialDefaults = nullptr;
++	std::string trialData;
++
++	void enableDefaultsTrial(Settings& value, const std::string& data)
++	{
++		const char* flag = std::getenv("BANANA_DUOLITE_RGDS08_HOME_DEFAULTS");
++		if (flag && !strcmp(flag, "1") &&
++		    getConfValue(data + "/settings.conf", "parental", "off") != "on")
++		{
++			trialDefaults = &value;
++			trialData = data;
++		}
++	}
++	bool homePlatformDefaultsTrial(int at) override
++	{
++		if (!trialDefaults || at < 0 || at >= systemCount()) return false;
++		const Shelf& s = shelf(at);
++		if (s.favorites || s.search || s.recent || s.def.portTile || s.def.appTile || s.def.run.compare(0, 7, "banana:") == 0)
++			return false;
++		return trialDefaults->platformDefaultsTrialAvailable(s.def.id);
++	}
++	std::vector<std::pair<std::string, std::string>> hints(bool library, int sys, int game) override
++	{
++		auto out = Library::hints(library, sys, game);
++		if (!library && homePlatformDefaultsTrial(sys))
++			out.insert(out.begin(), {"X", "Platform defaults"});
++		return out;
++	}
++	bool openHomeDefaultsTrial(Menu& ui)
++	{
++		if (ui.view() != rnds::UI::HOME || ui.editingHome() ||
++		    !homePlatformDefaultsTrial(ui.systemIndex()) ||
++		    getConfValue(trialData + "/settings.conf", "parental", "off") == "on")
++			return false;
++		if (!trialDefaults->openPlatformDefaultsTrial(shelf(ui.systemIndex()).def.id)) return false;
++		ui.touchCancel();
++		return true;
++	}
++#endif
+ };
+ 
+ // ---- the workers that decode and fit pictures off the main thread -----------------------------------------------
+@@ -909,6 +949,9 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant,
+ 	settings.thumbArgs = "--assets " + shellQuote(o.assets) + " --splash " + shellQuote(o.splash) + " --banana " + shellQuote(o.banana) +
+ 		" --systems " + shellQuote(o.systems) + " --roms " + shellQuote(o.roms);
+ 	settings.setSystems(shelfSystems(lib));
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++	lib.enableDefaultsTrial(settings, o.data);
++#endif
+ 	settings.setSync(true);
+ 	settings.filesAsync = getenv("BANANA_FILES_ASYNC") != nullptr;	// (Files' job page and Stop: the sleep and filesdone ops)
+ 	settings.setLibraryPaths(o.systems, o.roms);
+@@ -992,6 +1035,13 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant,
+ 			if (!settings.isOpen() && ui.view() == rnds::UI::LAUNCH && (it->second == Key::SELECT || it->second == Key::START)) { logf("press %s: ignored (launching)", b.c_str()); continue; }
+ 			if (!settings.isOpen() && ui.editingHome() && (it->second == Key::SELECT || it->second == Key::START)) continue;
+ 			if (!settings.isOpen() && it->second == Key::SELECT) { settings.openSearch(lib.searchQuery()); logf("press select: search open"); continue; }
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++			if (!settings.isOpen() && it->second == Key::X && lib.openHomeDefaultsTrial(ui))
++			{
++				logf("press x: platform defaults core.%s", lib.shelf(ui.systemIndex()).def.id.c_str());
++				continue;
++			}
++#endif
+ 			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && ui.gameIndex() >= 0 && ui.gameIndex() < lib.gameCount())
+ 			{
+ 				const std::string& path = lib.gameAt(ui.gameIndex()).path;
+@@ -2342,6 +2392,9 @@ int main(int argc, char** argv)
+ 	settingsView.thumbArgs = "--assets " + shellQuote(o.assets) + " --splash " + shellQuote(o.splash) + " --banana " + shellQuote(o.banana) +
+ 		" --systems " + shellQuote(o.systems) + " --roms " + shellQuote(o.roms);	// (the theme gallery's pictures)
+ 	settingsView.setSystems(shelfSystems(lib));
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++	lib.enableDefaultsTrial(settingsView, o.data);
++#endif
+ 	settingsView.setColors = [&](const ScreenColors& c) { std::string e = disp.setColors(c); if (!e.empty()) logf("screen colours: %s", e.c_str()); return e; };
+ 	settingsView.setFontDir(o.banana + "/fonts");
+ 	settingsView.setLibraryPaths(o.systems, o.roms);
+@@ -2581,6 +2634,15 @@ int main(int argc, char** argv)
+ 			// X on a game in the library: its own page (Settings' game page): a DS game's emulator and shader, and any
+ 			// game's name and sort title
+ 			std::lock_guard<std::mutex> l(worker.uiLock);
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++			if (lib.openHomeDefaultsTrial(*ui))
++			{
++				rep.key = Key::NONE;
++				sound.play("select");
++				dirty = true;
++				return;
++			}
++#endif
+ 			int g = ui->gameIndex();
+ 			if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount())
+ 			{
+diff --git a/ui/src/settings.cpp b/ui/src/settings.cpp
+index 1781d4b..5156005 100644
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -1168,6 +1168,9 @@ namespace banana
+ 
+ 	void Settings::close()
+ 	{
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++		homeDefaultsTrial = false;
++#endif
+         micTest.stop();
+         if (page == MICTEST && audioTest) audioTest(false);
+ 		mOpen = false;
+@@ -1186,6 +1189,9 @@ namespace banana
+ 
+ 	void Settings::open()
+ 	{
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++		homeDefaultsTrial = false;
++#endif
+ 		// a core downloaded (or deleted) in RetroArch since the rows were made: a system's emulator row comes or goes
+ 		if (coreSignature() != coreSig) { items.clear(); groups.clear(); build(); sel = 0; top = 0; }
+ 		if (groups.empty())
+@@ -1623,6 +1629,9 @@ namespace banana
+ 		case Key::RIGHT: return items[sel].kind == Item::ACTION || items[sel].key == "scrape" || items[sel].key == "hs_sync" ? NONE : change(1);
+ 		case Key::A: if (items[sel].key == "theme") { openThemes(); return MOVED; } return change(1);	// (the gallery)
+ 		case Key::B:
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++			if (homeDefaultsTrial && groups[g] == "Emulators") { close(); return CLOSED; }
++#endif
+ 			if (const Subpage* s = subpageOf(groups[g]))	// a subpage: back to the row that opened it
+ 			{
+ 				message.clear();
+@@ -1676,6 +1685,41 @@ namespace banana
+ 				page = LIST;
+ 			}
+ 	}
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++	bool Settings::platformDefaultsTrialAvailable(const std::string& system) const
++	{
++		const Item* row = itemByKey("core." + system);
++		return row && row->section == "Emulators";
++	}
++
++	bool Settings::openPlatformDefaultsTrial(const std::string& system)
++	{
++		// RG DS 0.8.0.38's regular navigation and shortcut exit boundary,
++		// adapted to Duo's existing rows instead of importing RG DS providers.
++		if (mOpen || !platformDefaultsTrialAvailable(system)) return false;
++		open();
++		openSection("Other systems");
++		auto locate = [this](const std::string& key, const char* section) {
++			auto it = std::find_if(items.begin(), items.end(), [&](const Item& row) {
++				return row.key == key && row.section == section;
++			});
++			if (it == items.end()) return false;
++			sel = int(it - items.begin());
++			top = std::max(groupStart(groupOf(sel)), sel - ROWS + 1);
++			return true;
++		};
++		if (!locate("ra_cores", "Other systems") || press(Key::A) != MOVED ||
++		    page != LIST || inGroups || sel < 0 || sel >= int(items.size()) ||
++		    items[sel].section != "Emulators" ||
++		    !locate("core." + system, "Emulators"))
++		{
++			close();
++			return false;
++		}
++		homeDefaultsTrial = true;
++		return true;
++	}
++#endif
+ 	void Settings::setSystems(const std::vector<std::pair<std::string, std::string>>& systems)
+ 	{
+ 		shelfSystems = systems;
+diff --git a/ui/src/settings.h b/ui/src/settings.h
+index 5f48ffd..93d4a6f 100644
+--- a/ui/src/settings.h
++++ b/ui/src/settings.h
+@@ -53,6 +53,10 @@ namespace banana
+ 		void open();
+ 		void openPower();	// the Power list (Sleep, Restart, Shut down): Y on the groups
+ 		void openSection(const std::string& section);	// a list with no tile (Shown systems)
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++		bool platformDefaultsTrialAvailable(const std::string& system) const;
++		bool openPlatformDefaultsTrial(const std::string& system);
++#endif
+ 		// the systems for Shown systems (id, name): settings.conf's shelf.<id>; a change there is SHELVES
+ 		void setSystems(const std::vector<std::pair<std::string, std::string>>& systems);
+ 		std::vector<std::pair<std::string, std::string>> shelfSystems;
+@@ -245,6 +249,9 @@ namespace banana
+ 		std::map<std::string, std::string> groupIcon;	// a section's icon: its first row's as build adds them, whatever ORDER puts first
+ 		int gsel = 0;
+ 		bool inGroups = true;
++#ifdef BANANA_DUO_RGDS08_DEFAULTS_TRIAL
++		bool homeDefaultsTrial = false;
++#endif
+ 		int groupOf(int item) const;			// the group an item is in
+ 		int groupStart(int g) const, groupEnd(int g) const;	// its items: [start, end)
+ 		std::string groupHint(int g, int names = 2) const;	// what is in it, for its tile (its first rows' names)
