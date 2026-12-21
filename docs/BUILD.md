@@ -16,7 +16,7 @@ Host launcher checks also need `libdrm-dev`, `libfreetype-dev`, `libasound2-dev`
 
 `build/source` is generated from the clean pinned submodules, `patches/` and `overlay/`. Original menu files are downloaded at the BananaFront commit in `sources.json`; each file and its license are checked against SHA-256 before integration. Kernel support comes from the ROCKNIX revision recorded in the board's `SOURCES` file. Emulator and graphics recipes pin their versions separately.
 
-After changing patches or overlay files, run `make clean-source && make prepare`. This removes only the generated source tree. Keep authored changes in the port, not in `build/source` or the upstream submodules. A fresh build output is appropriate after changing package recipes or major source pins; Buildroot incremental builds do not automatically rebuild every changed package.
+After changing patches or overlay files, run `make clean-source && make prepare`. This removes only the generated source tree. Keep authored changes in the port, not in `build/source` or the upstream submodules. Buildroot incremental builds do not automatically rebuild changed packages. For a compile-only failure after configuration succeeded, follow [Resume a compile failure](#resume-a-compile-failure). Start a fresh output when changing the board configuration, toolchain, major pins, or dependencies incompatible with the saved output.
 
 Build work, downloaded archives and the compiler cache live in `build/work`. Final assets live in `dist`. `make check` verifies the built GPT/FAT/squashfs contents, native executables, release source, emulator assets and unchanged OpenABL files. `make release` also collects Buildroot legal information and bundles corresponding sources. No ROMs, BIOS files, network passwords or local bring-up logs are packaged.
 
@@ -27,6 +27,31 @@ now rejects non-root ownership on privileged startup paths and setuid files.
 Preserve service-specific owners when making a local complete image.
 
 If a source archive exceeds the release asset limit, it is split into numbered `.part000`, `.part001`, … files. Verify their checksums, concatenate them in order with `cat ...part* > sources.tar.gz`, then extract the gzip tar.
+
+## Resume a compile failure
+
+Keep the existing `build/work/native` directory on the **same Linux builder**.
+Fix the package's build command in the port checkout, then run:
+
+```sh
+make clean-source && make prepare  # refresh generated source only; preserve build/work
+sh scripts/resume-build.sh libretro-kairo98 && make release
+```
+
+The resume command requires the old Buildroot configuration and the package's
+configure stamp. It refuses to start a cold build if either is missing, and
+it leaves the other packages and their completed stamps alone. The release
+command reuses that same output to finish building and verify/package the
+image, sources and checksums. If the resume command fails, fix that package
+before continuing. Do not use this shortcut for a change to the package's
+configure options, sources, patches, dependencies or the board/toolchain.
+
+A GitHub-hosted job starts on a clean runner. The shared cache contains
+downloaded archives and compiler cache entries, not the Buildroot output
+or stamps. Re-running a failed hosted job will not continue its same
+working directory. To retain exact progress between jobs, use an existing
+persistent Linux build workspace; do not publish a partial build tree as a
+release artifact.
 
 ## Automation
 

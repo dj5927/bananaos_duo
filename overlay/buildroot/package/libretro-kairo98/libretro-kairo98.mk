@@ -15,7 +15,7 @@ LIBRETRO_KAIRO98_SUBDIR = kairo98/src/main/cpp
 # this pinned source subset does not carry libchdr's pkg-config template.
 LIBRETRO_KAIRO98_CONF_OPTS = -DKAIRO_BANANA_LIBRETRO=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DBUILD_SHARED_LIBS=OFF
 define LIBRETRO_KAIRO98_BUILD_CMDS
-	$(TARGET_MAKE_ENV) $(HOST_DIR)/bin/cmake --build $(LIBRETRO_KAIRO98_BUILDDIR) --target kairo98_libretro -j$(PARALLEL_JOBS)
+	$(TARGET_MAKE_ENV) $(BR2_CMAKE) --build $(LIBRETRO_KAIRO98_BUILDDIR) --target kairo98_libretro -j$(PARALLEL_JOBS)
 endef
 
 define LIBRETRO_KAIRO98_INSTALL_TARGET_CMDS
