@@ -22,6 +22,6 @@
 | [홈 스크롤](https://github.com/dj5927/bananaos_duo/commit/a72c219c72e51b7265dbe4b2e0a11f680f0b97f5) · [시간 측정](https://github.com/dj5927/bananaos_duo/commit/ffc82bca090764c6963d84c04168ec8ab64f7bcd) | 바뀐 영역만 복사한 화면이 기존과 픽셀 단위로 일치 | 개발 소스만. 실기 성능 수치와 OTA는 아직 없습니다. |
 
 | [우리 RG DS 0.8.0.38 기반 이식](https://github.com/dj5927/bananaos_duo/commit/fd9d4e6938965c0fcaa3c8c5aedd153f5b5ce1d2) | X 기본설정, 빈 3DS 숨김, PS1 핫키 소스. [기존 듀오 라이브러리로 음성·UI 가상 검증](https://github.com/dj5927/bananaos_duo/commit/94f1d180a5b9e765369ddb76d0df329d420f9468) | 개발 검증판, 설치용 OTA 없음. |
-| RG DS식 `_폴더` | `_액션` → ‘액션’ 폴더, 같은 이름 PNG를 아이콘으로 사용. 일반 폴더와 하이픈 접두사는 기존 방식 유지. | 이식 작업 중. alpha.65에는 포함되지 않음. |
+| [RG DS식 `_폴더`](https://github.com/dj5927/bananaos_duo/commit/d43fbd2cb40ee735f633c79a0524eb5d3179ee7c) | `_액션` 폴더·PNG 아이콘, 첫 게임 한글 이름, B로 선택 위치 복귀를 x86·ARM64 가상 환경에서 확인. | 개발 소스만. alpha.65에는 포함되지 않으며 실기·새 OTA는 아직 없음. |
 
 다음 설치판이 나오면 이 문서의 현재 단계와 설치 가능한 새 시험판을 구분해서 안내합니다.
