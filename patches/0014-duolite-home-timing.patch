@@ -1,0 +1,193 @@
+diff --git a/ui/src/kms.cpp b/ui/src/kms.cpp
+index e132f3e..fcef239 100644
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -247,6 +247,9 @@ namespace banana
+ 				restore();
+ 				if (failedSets != before) { err = "initial display modeset failed"; close(); return false; }
+ 			} else if (!lightBoth() && !handOver) restore();
++			const char* trace = std::getenv("BANANA_DUOLITE_HOME_TRACE");
++			homeTiming.configure(trace && !strcmp(trace, "1") && top == "DSI-1" && bottom == "DP-1" &&
++			    rotation == 270 && masterAtOpen && !handOver);
+ 			return true;
+ 		}
+ 		return false;
+@@ -346,6 +349,7 @@ namespace banana
+ 	void Display::restore()
+ 	{
+ 		if (fd < 0) return;
++		homeTiming.invalidate(pending > 0);
+ 		drmSetMaster(fd);
+ 		if (leased < 0) planesUpright(fd);
+ 		for (int s = 0; s < 2; s++)
+@@ -361,6 +365,7 @@ namespace banana
+ 	void Display::blank()
+ 	{
+ 		if (fd < 0) return;
++		homeTiming.invalidate(pending > 0);
+ 		for (int s = 0; s < 2; s++)
+ 		{
+ 			if (s == leased) continue;
+@@ -444,13 +449,16 @@ namespace banana
+ 		for (auto& pn : p) { freeBuf(pn.buf[0]); freeBuf(pn.buf[1]); }
+ 		::close(fd);	// (a lease ends with its lessor's master)
+ 		fd = -1;
++		if (homeTiming.enabled) homeTiming.report(homeUs(), true);
++		homeTiming.configure(false);
+ 		pending = 0;
+ 		leased = -1;
+ 	}
+ 
+-	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial)
++	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial, bool traceHomeThisFrame)
+ 	{
+ 		if (fd < 0 || pending) return false;
++		const bool trace = traceHomeThisFrame && traceHomeEnabled() && homeTiming.begin(homeUs());
+ 		bool any = false;
+ 		for (int s = 0; s < 2; s++)
+ 		{
+@@ -467,6 +475,8 @@ namespace banana
+ 			if (d.empty()) continue;
+ 			Buf& bf = pn.buf[back];
+ 			// only the columns that changed: the scanout buffer is uncached, every byte written costs
++			const int64_t copyFrom = trace ? homeUs() : -1;
++			size_t nativePixels = (size_t)(d.x1 - d.x0) * (d.y1 - d.y0);
+ 			size_t n = (size_t)(d.x1 - d.x0) * 4;
+ 			if (pn.rotation || pn.width != sw || pn.height != H)
+ 			{
+@@ -475,7 +485,7 @@ namespace banana
+ 				// use canvas damage unioned with the back buffer's missed frame.
+ 				const bool partial = homeDamageTrial && s == 0 && leased < 0 &&
+ 					pn.rotation == 270 && pn.transformedValid[back];
+-				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H,
++				nativePixels = fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H,
+ 					partial ? &changed : nullptr);
+ 				pn.transformedValid[back] = true;
+ 			}
+@@ -483,7 +493,12 @@ namespace banana
+ 				for (int y = d.y0; y < d.y1; y++)
+ 					memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, screens[s] + (size_t)y * sw + d.x0, n);
+ 			pn.missed[pn.front] = dmg[s];	// the buffer going hidden misses this frame
+-			if (drmModePageFlip(fd, pn.crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
++			const int64_t copiedAt = trace ? homeUs() : -1;
++			if (trace) homeTiming.copied(s, copyFrom, copiedAt, nativePixels);
++			const int64_t submitAt = trace ? homeUs() : -1;
++			const bool queued = drmModePageFlip(fd, pn.crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0;
++			if (trace) homeTiming.submitted(s, submitAt, homeUs(), queued);
++			if (queued)
+ 			{
+ 				pending++;
+ 				pn.front = back;
+@@ -496,12 +511,19 @@ namespace banana
+ 				// (1 s) ran out, and without the master every flip and every modeset failed: the panels kept the old
+ 				// picture while frames were drawn for nobody (the first-boot arrival "froze", 2026-10-27)
+ 				failedFlips++;
++				if (trace) homeTiming.invalidate(true);
+ 				pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 				drmSetMaster(fd);
+ 				if (drmModeSetCrtc(fd, pn.crtc, bf.fb, 0, 0, &pn.conn, 1, (drmModeModeInfo*)pn.mode) != 0) failedSets++;
+ 				pn.front = back;
+ 			}
+ 		}
++		if (trace)
++		{
++			const int64_t t = homeUs();
++			homeTiming.end(t);
++			homeTiming.report(t);
++		}
+ 		return any;
+ 	}
+ 
+@@ -511,7 +533,31 @@ namespace banana
+ 		drmEventContext ev = {};
+ 		ev.version = 2;
+ 		ev.page_flip_handler = flipDone;
+-		drmHandleEvent(fd, &ev);
++		if (!traceHomeEnabled())
++		{
++			drmHandleEvent(fd, &ev);
++			return;
++		}
++		// libdrm dispatch is synchronous. Keep the same userdata and the
++		// same decrement; v3 supplies CRTC identity only for observation.
++		static thread_local Display* observed = nullptr;
++		ev.version = 3;
++		ev.page_flip_handler2 = [](int f, unsigned seq, unsigned sec, unsigned usec, unsigned crtc, void* cookie)
++		{
++			Display* d = observed;
++			const bool owned = d && cookie == &d->pending;
++			const int before = owned ? d->pending : 0;
++			flipDone(f, seq, sec, usec, cookie);  // exactly the original operation
++			if (!owned || !d->homeTiming.waiting()) return;  // e.g. an old light-up event
++			const int panel = crtc && crtc == d->p[0].crtc ? 0 : (crtc && crtc == d->p[1].crtc ? 1 : -1);
++			d->homeTiming.event(panel, before, homeUs());
++		};
++		Display* saved = observed;
++		observed = this;
++		const int result = drmHandleEvent(fd, &ev);
++		observed = saved;
++		if (result < 0) homeTiming.invalidate(pending > 0);
++		homeTiming.report(homeUs());
+ 	}
+ 
+ 	// the display controller's interrupts so far (/proc/interrupts: fe040000.vop, all CPUs), -1 if not found
+@@ -557,6 +603,7 @@ namespace banana
+ 
+ 	int Display::lease(int s)
+ 	{
++		homeTiming.invalidate(pending > 0);
+ 		if (fd < 0 || s < 0 || s > 1) return -1;
+ 		uint32_t plane = primaryPlane(fd, p[s].crtc);
+ 		if (!plane) return -1;
+diff --git a/ui/src/kms.h b/ui/src/kms.h
+index 2a9d0a2..180e1db 100644
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -4,6 +4,7 @@
+ #include <cstdint>
+ #include <string>
+ #include "colors.h"
++#include "home-timing.h"
+ 
+ namespace banana
+ {
+@@ -43,7 +44,9 @@ namespace banana
+ 		bool masterAtOpen = false;	// the master was had at open() (else another program still held it after the wait)
+ 		int failedFlips = 0, failedSets = 0;	// page flips refused, and of those not put up by a modeset either (no master)
+ 		// the composed screens (rows of width() words) and what changed on each since the last present
+-		bool present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial = false);
++		bool present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial = false,
++		                    bool traceHomeThisFrame = false);
++		bool traceHomeEnabled() const { return homeTiming.enabled && !homeTiming.ambiguous; }
+ 		void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+@@ -73,6 +76,7 @@ namespace banana
+ 		struct Panel { uint32_t conn = 0, crtc = 0; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; bool transformedValid[2] = {}; int width = 0, height = 0, rotation = 0; };
+ 		int fd = -1, W = 0, H = 0, pending = 0, leased = -1;
+ 		bool menuOwnsLeased = false;
++		HomeTiming homeTiming;
+ 		int canvasW[2] = {};
+ 		int lightWaiting = 0;	// lightBoth's flips still to come (a member: an event late past its wait lands here)
+ 		Panel p[2];
+diff --git a/ui/src/main.cpp b/ui/src/main.cpp
+index 45914e1..30b3ac1 100644
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3511,13 +3511,14 @@ int main(int argc, char** argv)
+ 			Damage dmg[2] = { be.takeDamage(0), be.takeDamage(1) };
+ 			double t0 = nowMs();
+ 			bool homeMotion = false;
+-			if (homeDamageTrial)
++			const bool traceHome = disp.traceHomeEnabled();
++			if (homeDamageTrial || traceHome)
+ 			{
+ 				std::lock_guard<std::mutex> l(worker.uiLock);
+ 				homeMotion = !settingsView.isOpen() &&
+ 					(ui->view() == rnds::UI::HOME || ui->view() == rnds::UI::LIBRARY);
+ 			}
+-			bool flipped = disp.present(scr, dmg, homeMotion);
++			bool flipped = disp.present(scr, dmg, homeDamageTrial && homeMotion, traceHome && homeMotion);
+ 			fstat.present(t0, nowMs() - t0, flipped);
+ 			drawn = false;
+ 			// a frame that changed nothing on the panels flips nothing, so no flip event paces the next one: it waits a

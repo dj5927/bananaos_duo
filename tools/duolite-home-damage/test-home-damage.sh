@@ -12,7 +12,7 @@ mkdir -p "$tmp/ui/src"
 for path in kms.cpp kms.h colors.h main.cpp; do
     git -C "$upstream" show "$pin:ui/src/$path" > "$tmp/ui/src/$path"
 done
-for header in scanout.h plane-selection.h; do
+for header in scanout.h plane-selection.h home-timing.h; do
     cp "$repo/overlay/ui/src/$header" "$tmp/ui/src/$header"
 done
 # Generate a byte-for-byte stock alpha.65 renderer reference under an
