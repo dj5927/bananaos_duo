@@ -1,0 +1,263 @@
+--- a/peel.c
++++ b/peel.c
+@@ -95,6 +95,9 @@
+ static union gbm_handle (*gbm_bo_get_handle)(void *);
+ static uint32_t (*gbm_bo_get_stride)(void *);
+ static uint64_t (*gbm_bo_get_modifier)(void *);
++static int (*duo_bo_fd)(void *);
++static uint32_t (*duo_bo_offset)(void *, int);
++static int (*duo_bo_planes)(void *);
+ static void *(*eglCreateImageKHR)(void *, void *, unsigned, void *, const int *);
+ static unsigned (*eglDestroyImageKHR)(void *, void *);
+ static int (*eglGetError)(void);
+@@ -125,6 +128,10 @@
+ static struct buf top_panel[NBUF];
+ // The lower image needs the same treatment only when an RG DS shows it on its upper panel.
+ static struct buf low_panel[NBUF];
++/* Duo outputs use a dedicated DP-1 size; upstream low_panel keeps its
++ * independent meaning for swapped, equal-size RG family screens. */
++static struct buf duo_lower_panel[NBUF];
++static int duo_rows[2];
+ static int fixed_top,fixed_low,screens_swapped;
+ static struct buf bufs[NBUF];                   // 코어가 그리는 버퍼: 화면에 있는 것 / 플립 대기 / 완성돼 차례를 기다리는 것 / 그리는 중
+ static unsigned depth_rb;
+@@ -191,6 +198,7 @@
+ 
+ #include "duo-route.h"
+ #include "duo_touch.h"
++#include "duo-peel-compose.h"
+ static int duo_board(void) {
+     const char *v = getenv("PEEL_DUOLITE_FREEDRENO");
+     return v && !strcmp(v, "1");
+@@ -326,6 +334,13 @@
+     gbm_bo_create = dlsym(lgbm, "gbm_bo_create"); gbm_bo_destroy = dlsym(lgbm, "gbm_bo_destroy");
+     gbm_bo_get_handle = dlsym(lgbm, "gbm_bo_get_handle"); gbm_bo_get_stride = dlsym(lgbm, "gbm_bo_get_stride");
+     gbm_bo_get_modifier = dlsym(lgbm, "gbm_bo_get_modifier");
++    if (duo_board()) {
++        duo_bo_fd=dlsym(lgbm,"gbm_bo_get_fd");
++        duo_bo_offset=dlsym(lgbm,"gbm_bo_get_offset");
++        duo_bo_planes=dlsym(lgbm,"gbm_bo_get_plane_count");
++        if(!duo_bo_fd || !duo_bo_offset || !duo_bo_planes || !gbm_bo_get_modifier)
++            die("Duo Lite: GBM DMA-BUF queries unavailable");
++    }
+     void *(*eglGetPlatformDisplay)(unsigned, void *, const long *) = dlsym(legl, "eglGetPlatformDisplay");
+     unsigned (*eglInitialize)(void *, int *, int *) = dlsym(legl, "eglInitialize");
+     unsigned (*eglBindAPI)(unsigned) = dlsym(legl, "eglBindAPI");
+@@ -363,7 +378,17 @@
+         if (b->map == MAP_FAILED) die("scanout probe map: %s", strerror(errno));
+     }
+     if (drmModeAddFB2(drm_fd, w, h, DRM_FORMAT_XRGB8888, hd, st, of, &b->fb, 0)) die("drmModeAddFB2: %s", strerror(errno));
+-    b->img = eglCreateImageKHR(egl_dpy, NULL, 0x30B0 /*EGL_NATIVE_PIXMAP_KHR*/, b->bo, NULL);
++    if (duo_board()) {
++        uint64_t mod=gbm_bo_get_modifier(b->bo);
++        if (duo_bo_planes(b->bo)!=1 || (mod!=DRM_FORMAT_MOD_LINEAR && mod!=DRM_FORMAT_MOD_INVALID))
++            die("Duo Lite: linear single-plane scanout required");
++        const int fd=duo_bo_fd(b->bo);
++        if(fd<0) die("Duo Lite: DMA-BUF export failed");
++        const int args[]={0x3057,w,0x3056,h,0x3271,DRM_FORMAT_XRGB8888,
++            0x3272,fd,0x3273,(int)duo_bo_offset(b->bo,0),0x3274,(int)st[0],0x3038};
++        b->img=eglCreateImageKHR(egl_dpy,NULL,0x3270 /* EGL_LINUX_DMA_BUF_EXT */,NULL,args);
++        close(fd);
++    } else b->img = eglCreateImageKHR(egl_dpy, NULL, 0x30B0 /*EGL_NATIVE_PIXMAP_KHR*/, b->bo, NULL);
+     if (!b->img) die("eglCreateImage 0x%x", eglGetError());
+     glGenTextures(1, &b->tex); glBindTexture(0x0DE1, b->tex);
+     glTexParameteri(0x0DE1, 0x2801, 0x2601); glTexParameteri(0x0DE1, 0x2800, 0x2601);
+@@ -400,10 +425,20 @@
+     return w==640 && h==480;
+ }
+ static int panel_fit[NBUF];
++static void duo_setup_panels(void) {
++    if (screens_swapped) die("Duo Lite: unexpected swapped connector state");
++    if (want_swap) say("Duo Lite: experimental fixed DSI-1/DP-1 route; swap ignored");
++    fixed_top=1; fixed_low=0;
++    for (int i=0;i<NBUF;i++) {
++        if (!top_panel[i].bo) buf_make(&top_panel[i],PW,PH,0);
++        if (!duo_lower_panel[i].bo)
++            buf_make(&duo_lower_panel[i],scr[1].mode.hdisplay,scr[1].mode.vdisplay,0);
++    }
++}
+ #include "panel-setup.h"
+ static void bufs_make(int w, int h) {
+     FW = w; FH = h;
+-    hud_capacity=margin_capacity(w);
++    hud_capacity=duo_board()?0:margin_capacity(w);
+     hud_shown=hud_refused=0;
+     h+=hud_capacity;
+     if (have_hw && (hw.depth || hw.stencil)) {
+@@ -448,7 +483,7 @@
+ }
+ // The new rectangles go out with the next presented frame (plane update only, no modeset).
+ static void screen_fit_set(int fit) {
+-    if (fit < 0 || fit >= FIT_N) return;
++    if (fit < 0 || fit >= FIT_N || (duo_board() && fit!=FIT_ASPECT)) return;
+     pthread_mutex_lock(&mx);
+     if (fit!=fit_pick) meter.invalid=1;
+     fit_pick = fit;
+@@ -519,6 +554,33 @@
+     return bufs[b].hud_rows && bufs[b].hud_rows==hud_margin()?bufs[b].hud_rows:0;
+ }
+ #include "top-panel.h"
++static uint32_t output_fb(int b,int s) {
++    return duo_board()&&s ? duo_lower_panel[b].fb : game_fb(b,s);
++}
++static void compose_duo(int b) {
++    int tx,ty,tw,th,bx,by,bw,bh;
++    screen_rect(0,&tx,&ty,&tw,&th);
++    screen_rect(1,&bx,&by,&bw,&bh);
++    const unsigned textures[]={top_panel[b].tex,duo_lower_panel[b].tex};
++    const int w[]={PW,scr[1].mode.hdisplay},h[]={PH,scr[1].mode.vdisplay};
++    if (!peel_duo_draw(bufs[b].tex,FW,FH,textures,w,h,duo_rows,tx,FH-ty-th,tw,th,bx,FH-by-bh,bw,bh))
++        die("Duo Lite: dual GLES composition failed");
++    panel_fit[b]=FIT_ASPECT;
++}
++static void duo_plane(drmModeAtomicReq *r,int s,int sx,int sy,int sw,int sh) {
++    struct screen *p=&scr[s];
++    drmModeAtomicAddProperty(r,p->plane,p->p_crtc,p->crtc);
++    drmModeAtomicAddProperty(r,p->plane,p->p_sx,(uint64_t)sx<<16);
++    drmModeAtomicAddProperty(r,p->plane,p->p_sy,(uint64_t)sy<<16);
++    drmModeAtomicAddProperty(r,p->plane,p->p_sw,(uint64_t)sw<<16);
++    drmModeAtomicAddProperty(r,p->plane,p->p_sh,(uint64_t)sh<<16);
++    drmModeAtomicAddProperty(r,p->plane,p->p_cx,0);
++    drmModeAtomicAddProperty(r,p->plane,p->p_cy,0);
++    drmModeAtomicAddProperty(r,p->plane,p->p_cw,p->mode.hdisplay);
++    drmModeAtomicAddProperty(r,p->plane,p->p_ch,p->mode.vdisplay);
++    if (p->p_rot && p->rot_0) drmModeAtomicAddProperty(r,p->plane,p->p_rot,p->rot_0);
++}
++
+ static void plane_rects(drmModeAtomicReq *r, struct screen *c, int s, int rows) {
+     int sx, sy, sw, sh, dx, dy, dw, dh;
+     screen_rect(s, &sx, &sy, &sw, &sh); panel_rect(s, &dx, &dy, &dw, &dh);
+@@ -535,6 +597,10 @@
+     if (!modeset_done) say("%s: 버퍼 (%d,%d %dx%d) -> 패널 (%d,%d %dx%d)", c->name, sx, my, sw, sh, dx, dy, dw, dh);
+ }
+ static void game_rects(drmModeAtomicReq *r, int s, int rows) {
++    if (duo_board()) {
++        duo_plane(r,s,0,0,scr[s].mode.hdisplay,scr[s].mode.vdisplay);
++        return;
++    }
+     if (s ? fixed_low : fixed_top) native_panel_at(r,s,0);
+     else plane_rects(r,&scr[s],s,rows);
+ }
+@@ -552,13 +618,31 @@
+             drmModeAtomicAddProperty(r, c->crtc, c->c_mode, c->blob);
+             drmModeAtomicAddProperty(r, c->crtc, c->c_active, 1);
+         }
+-        drmModeAtomicAddProperty(r, c->plane, c->p_fb, game_fb(b,s));
++        drmModeAtomicAddProperty(r, c->plane, c->p_fb, output_fb(b,s));
+         if (need_rects) game_rects(r, s, rows);
+     }
+     double t = now();
+     int e = drmModeAtomicCommit(drm_fd, r, flags, NULL);
+     commit_cost += now() - t;
+     drmModeAtomicFree(r);
++    if (e && duo_board() && !modeset_done &&
++        !strcmp(envs("BANANA_SERIAL_MODESET","1"),"1")) {
++        say("Duo combined modeset: %s; trying serial startup",strerror(-e));
++        e=0;
++        for(int s=0; s<2 && !e; s++) {
++            struct screen *c=&scr[s];
++            drmModeAtomicReq *one=drmModeAtomicAlloc();
++            if(!one) {e=-ENOMEM;break;}
++            drmModeAtomicAddProperty(one,c->conn,c->n_crtc,c->crtc);
++            drmModeAtomicAddProperty(one,c->crtc,c->c_mode,c->blob);
++            drmModeAtomicAddProperty(one,c->crtc,c->c_active,1);
++            drmModeAtomicAddProperty(one,c->plane,c->p_fb,output_fb(b,s));
++            game_rects(one,s,rows);
++            e=drmModeAtomicCommit(drm_fd,one,DRM_MODE_ATOMIC_ALLOW_MODESET,NULL);
++            drmModeAtomicFree(one);
++            say("Duo serial startup panel=%d result=%d",s,e);
++        }
++    }
+     if (e && !fixed_top && e!=-EBUSY && need_rects && rows) {
+         hud_refused=1;
+         say("Display rejected HUD margin, keeping the in-frame counter");
+@@ -1507,7 +1591,11 @@
+         // prepared top image instead of scanning a core-sized buffer 1:1.
+         drmModeAtomicAddProperty(r,scr[s].plane,scr[s].p_fb,
+                                  fixed_top && !s ? game_fb(b_front,0) : fb);
+-        game_rects(r,s,0);
++        if (duo_board() && s) {
++            int x,y,w,h;
++            screen_rect(1,&x,&y,&w,&h);
++            duo_plane(r,s,x,y,w,h);
++        } else game_rects(r,s,0);
+     }
+     int e = drmModeAtomicCommit(drm_fd, r, 0, NULL);
+     if (e) say("메뉴 commit 실패: %s", strerror(-e));
+@@ -1530,7 +1618,7 @@
+ static void commit_game(int b) {
+     drmModeAtomicReq *r = drmModeAtomicAlloc();
+     int rows=frame_margin(b);
+-    for (int s = 0; s < 2; s++) { drmModeAtomicAddProperty(r, scr[s].plane, scr[s].p_fb, game_fb(b,s)); game_rects(r, s, rows); }
++    for (int s = 0; s < 2; s++) { drmModeAtomicAddProperty(r, scr[s].plane, scr[s].p_fb, output_fb(b,s)); game_rects(r, s, rows); }
+     int e = drmModeAtomicCommit(drm_fd, r, 0, NULL);
+     if (e) { need_rects=1; say("game commit after menu failed: %s", strerror(-e)); }
+     else {
+@@ -1610,7 +1698,7 @@
+     if (pending > 0 || src < 0) { say("메뉴를 못 엶"); return; }
+     // The PeeledOS-style menu at panel resolution; the old 16-pixel menu if the fonts, the buffer or the plane setup fail
+     // (or PEEL_MENU_STYLE=classic). Fonts and buffers exist only while the menu is open.
+-    int hires = strcmp(envs("PEEL_MENU_STYLE", "os"), "classic") && PW > 0 && PH > 0 && !pm_fonts_open(envs("PEEL_MENU_FONTS", "/usr/share/banana"));
++    int hires = !duo_board() && strcmp(envs("PEEL_MENU_STYLE", "os"), "classic") && PW > 0 && PH > 0 && !pm_fonts_open(envs("PEEL_MENU_FONTS", "/usr/share/banana"));
+     uint32_t *back = NULL, *backdrop = NULL;
+     if (hires) {
+         back = malloc((size_t)PW * 2 * PH * 4); backdrop = malloc((size_t)PW * 2 * PH * 4);
+@@ -1901,6 +1989,13 @@
+                 int scale = rh >= 36 * k ? 2 * k : k;
+                 m_ctext(bx + bw / 2, y + (rh - 16 * scale) / 2 + k, scale, i == sel ? 0x101010 : 0xF0F0F0, t);
+             }
++            if (duo_board()) {
++                for (int a=0,b=FH-1;a<b;a++,b--)
++                    for (int x=0;x<FW;x++) {
++                        uint32_t *A=m_px+(size_t)a*m_pitch+x, *B=m_px+(size_t)b*m_pitch+x, t=*A;
++                        *A=*B;*B=t;
++                    }
++            }
+             if (!shown_once) { commit_fb(m_fb); shown_once = 1; input_poll(); pad_hit = 0; t_tap = 0; prev = pad_raw(); ptouch = t_down; }
+             const char *dump = getenv("PEEL_MENU_DUMP");                 // 시험용: 메뉴 그림을 PNG 로
+             if (dump) {
+@@ -2312,7 +2407,16 @@
+     tilt_choose(atoi(envs("PEEL_R2_TILT","0")),0);
+     board_type=stick_board();
+     right_off=!strcmp(envs("PEEL_RIGHT_STICK_OFF","0"),"1");
++    if (duo_board()) {
++        const char *r=envs("PEEL_DUOLITE_ROWS","");
++        if (strlen(r)!=2 || strspn(r,"01")!=2)
++            die("Duo Lite: scanout row order not verified; refusing game launch");
++        duo_rows[0]=r[0]-'0'; duo_rows[1]=r[1]-'0';
++        want_top_fg=0;
++    }
+     drm_open(); egl_open(); input_open();
++    if (duo_board() && !peel_duo_gl_init(egl_dpy,egl_ctx))
++        die("Duo Lite: shared GLES panel context unavailable");
+     map_controls.right_disabled=disable_right_binding();
+     if(map_controls.right_disabled)say("Physical right stick disabled (%s)",right_off?"setting":"single-stick board");
+ 
+@@ -2673,7 +2777,8 @@
+             bufs[cur].hud_rows=0;
+             if (fps_on) fps_draw(fps_now, fps_rate, av.timing.fps);
+             if (capture_overlay) { shot_req=0; ctl_shot=0; screenshot(cur,1); }
+-            if (fixed_top || fixed_low) compose_top(cur);
++            if (duo_board()) compose_duo(cur);
++            else if (fixed_top || fixed_low) compose_top(cur);
+             glFlush();
+             rec_flushed();
+             pub_frame = frame_no; publish(t0);
+@@ -2770,6 +2875,7 @@
+     if (trf) { fclose(trf); trf = NULL; }           // 화면 스레드가 멈춘 뒤에 닫는다
+     if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); }
+     framegen_destroy(top_fg);
++    if (duo_board()) peel_duo_gl_close();
+     if (have_hw && hw.context_destroy) hw.context_destroy();
+     if (scale_status) meter.scale_status=scale_status();
+     retro_unload_game_p(); retro_deinit_p();
+--- a/panel-setup.h
++++ b/panel-setup.h
+@@ -23,6 +23,7 @@
+     return 1;
+ }
+ static void panels_setup(void) {
++    if (duo_board()) { duo_setup_panels(); return; }
+     screens_set(want_swap);
+     int fixed=use_fixed_top(PW,PH,getenv("PEEL_FIXED_TOP"));
+     fixed_top=panels_make(top_panel,fixed || border_on());

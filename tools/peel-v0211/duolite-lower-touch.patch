@@ -1,0 +1,71 @@
+--- a/peel.c
++++ b/peel.c
+@@ -190,6 +190,7 @@
+ }
+ 
+ #include "duo-route.h"
++#include "duo_touch.h"
+ static int duo_board(void) {
+     const char *v = getenv("PEEL_DUOLITE_FREEDRENO");
+     return v && !strcmp(v, "1");
+@@ -1101,8 +1102,14 @@
+ static uint16_t game_buttons(void) { return pad_raw() & ~resume_mask; }
+ static long rss_kb(void);
+ #include "diagnostic.h"
++static int touch_frame(double *fx, double *fy);
++static int duo_game_touch(void) {
++    double fx,fy;
++    if (!duo_board()) return game_touch();
++    return t_down && !menu_touch_block && touch_frame(&fx, &fy);
++}
+ static void game_input_poll(void) {
+-    int previous=game_buttons(),touching=game_touch();
++    int previous=game_buttons(),touching=duo_game_touch();
+     input_poll();
+     resume_mask &= pad_raw(); // Also reconcile snapshots after SYN_DROPPED.
+     uint16_t buttons=game_buttons();
+@@ -1114,10 +1121,10 @@
+         map_controls.dx=map_controls.dy=map_controls.rdx=map_controls.rdy=0;
+     }else {
+         mapped=map_sticks(&map_controls,buttons,stick[0],stick[1],tilt.enabled?buttons&tilt.button:0,stick[2],stick[3]);
+-        pointer_touch(&map_controls.pointer,&mapped,game_touch());
++        pointer_touch(&map_controls.pointer,&mapped,duo_game_touch());
+         if(diagnostic_enabled)diagnostic_axes(tilt.enabled && (buttons&tilt.button));
+     }
+-    if(!f_held && !pause_active && !menu_req && ((buttons & ~previous) || (game_touch() && !touching))) {
++    if(!f_held && !pause_active && !menu_req && ((buttons & ~previous) || (duo_game_touch() && !touching))) {
+         uint64_t ts=(uint64_t)(now()*1000000);
+         pthread_mutex_lock(&mx);
+         meter_input(&meter,ts,frame_no+1);
+@@ -1133,7 +1140,16 @@
+ }
+ // 터치 위치를 프레임 픽셀로 (3DS 아래 화면 안으로 잘라서). 1 = 됨
+ static int touch_frame(double *fx, double *fy) {
+-    int sx, sy, sw, sh, dx, dy, dw, dh; screen_rect(1, &sx, &sy, &sw, &sh); panel_rect(1, &dx, &dy, &dw, &dh);
++    int sx, sy, sw, sh, dx, dy, dw, dh; screen_rect(1, &sx, &sy, &sw, &sh);
++    if (duo_board()) {
++        /* Never apply the DSI panel rotation to the physical lower touch.
++         * The swapped-screen input route needs a separate hardware proof. */
++        if (screens_swapped) return 0;
++        return duo_lower_touch(t_x, t_y, t_minx, t_maxx, t_miny, t_maxy,
++                              scr[1].mode.hdisplay, scr[1].mode.vdisplay,
++                              sx, sy, sw, sh, fx, fy);
++    }
++    panel_rect(1, &dx, &dy, &dw, &dh);
+     double px = (double)(t_x - t_minx) / (t_maxx - t_minx) * (PW - 1), py = (double)(t_y - t_miny) / (t_maxy - t_miny) * (PH - 1);
+     if (top_touch_active()) {
+         px = (double)(top_touch.x - top_touch.minx) / (top_touch.maxx - top_touch.minx) * (PW - 1);
+@@ -1149,11 +1165,11 @@
+     if (dev == RETRO_DEVICE_ANALOG && idx < 2 && id < 2) { int a = have_auto && idx == 0 ? auto_stick(id) : 0; return a ? (int16_t)a : idx ? (id ? mapped.ry : mapped.rx) : id ? mapped.y : mapped.x; }
+     if (dev == RETRO_DEVICE_POINTER) {
+         int ax = 0, ay = 0, at = have_auto && auto_on(20, &ax, &ay);
+-        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return game_touch() || at;
++        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return duo_game_touch() || at;
+         // 아래 패널 전체 = 3DS 아래 화면. 코어는 프레임 전체(400x480)를 -0x7fff..0x7fff 로 받는다
+         double fx, fy;
+         if (at) { int sx, sy, sw, sh; screen_rect(1, &sx, &sy, &sw, &sh); fx = sx + (ax + 0.5) * sw / 320.0; fy = sy + (ay + 0.5) * sh / 240.0; }
+-        else touch_frame(&fx, &fy);
++        else if (!touch_frame(&fx, &fy)) return 0;
+         double v = id == RETRO_DEVICE_ID_POINTER_X ? (fx + 0.5) / FW : (fy + 0.5) / FH;
+         int r = (int)(v * 0xfffe) - 0x7fff;
+         return (int16_t)(r ? r : 1);
