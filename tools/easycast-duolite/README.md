@@ -202,3 +202,31 @@ It does not write a display, modeset, create a lease, submit a queue, read game
 files, or install anything. It temporarily allocates GPU memory, so it is an
 explicit diagnostic, not part of read-only query mode or the stock launcher.
 Success proves import/binding for those buffers only, not scanout or gameplay.
+
+### Stock owner boundary (alpha.65)
+
+The fork pins BananaLinux `54123092f4cb8195d01b82ad12c880d35de059d0` plus
+`patches/0001-duo-lite.patch`. In the pinned `ui/src/kms.cpp`,
+`Display::open` opens the owning KMS FD with `O_CLOEXEC`. The Duo configuration
+names DSI-1 and DP-1 separately. The owner maintains both display routes in
+its private `Display` state but does not keep a DRM render-node FD. A normal
+`Display::lease(int)` gives the child only one connector/CRTC/primary-plane
+set (optionally an overlay); the Duo `ui/src/main.cpp` patch leases screen 0.
+Its inherited `BANANA_DRM_LEASE_FD` is **not** a two-panel owner handoff.
+The non-panel launch closes the display object before starting the game.
+
+`owner_bridge.c` is an inactive integration contract, not a menu feature.
+With `DUO_IN_PROCESS_OWNER` and `DUO_WITH_OFFSCREEN_IMPORT`, the qualifier
+has no CLI entry and is called synchronously within an already-authorized
+owner with both verified display routes and an already-open render FD.
+Only a quiescent, unleased snapshot with existing close-on-exec on both FDs
+reaches the existing physical-panel/MSM/Turnip qualifier. The bridge does not
+open, duplicate, transmit, or close the owner's descriptors, does not parse
+an environment lease, and never acquires master or a DRM lease.
+
+Stock alpha.65 has no entry point providing this snapshot or holding the
+required render FD, so this contract stays inactive there. Do not unseal the
+UI's primary FD or convert the one-panel game lease. A future trusted owner
+integration must supply both FDs and current plane/CRTC IDs within its normal
+display transition guard. Link this only into that owner, not its game launcher.
+`sh test-owner-bridge.sh` verifies the boundary with pipe FDs and mocks off-device.

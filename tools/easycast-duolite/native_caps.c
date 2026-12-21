@@ -1,13 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Native DRM/Turnip capability query. Does not open DRM devices, change client
- * caps, become master, allocate BOs, write DMA-BUFs, set a mode or flip frames.
+ * caps, become master, write DMA-BUF contents, set a mode or flip frames.
+ * Only the opt-in off-screen build allocates temporary BOs.
  * Only a stock, already authorized display owner may supply the descriptors.
  */
 #define _POSIX_C_SOURCE 200809L
 #include "shared_format.h"
 #include "vk_import_caps.h"
 #include "active_panels.h"
+#ifdef DUO_IN_PROCESS_OWNER
+#ifndef DUO_WITH_OFFSCREEN_IMPORT
+#error "Owner mode must include the opt-in offscreen importer"
+#endif
+#include "owner_bridge.h"
+#endif
 #ifdef DUO_WITH_OFFSCREEN_IMPORT
 #include "offscreen_pair.h"
 #endif
@@ -83,6 +90,7 @@ static int native_board(void)
     return retroid && sm6125;
 }
 
+#ifndef DUO_IN_PROCESS_OWNER
 static int get_uint(const char *input, uint32_t *answer)
 {
     char *end;
@@ -95,6 +103,8 @@ static int get_uint(const char *input, uint32_t *answer)
     *answer = (uint32_t)value;
     return 1;
 }
+
+#endif
 
 /* Query a named property, never change it. A value of zero can be meaningful. */
 static int property(int fd, uint32_t object, uint32_t type, const char *name,
@@ -295,44 +305,12 @@ static int probe_vk(const struct stat *primary, const struct stat *render,
     return ok;
 }
 
+static int qualify(const uint32_t args[6]
 #ifdef DUO_WITH_OFFSCREEN_IMPORT
-static int get_modifier(const char *s, uint64_t *value)
+                   , int check_import, uint64_t requested
+#endif
+                   )
 {
-    if (strncmp(s, "0x", 2)) return 0;
-    s += 2;
-    const size_t n = strlen(s);
-    if (!n || n > 16 || strspn(s, "0123456789abcdefABCDEF") != n) return 0;
-    *value = strtoull(s, NULL, 16);
-    return *value != DRM_FORMAT_MOD_INVALID;
-}
-#endif
-
-int main(int argc, char **argv)
-{
-    if (argc == 2 && !strcmp(argv[1], "--help")) {
-        puts("Diagnostic only; no display operations.\n"
-             "  native_caps --query-borrowed-fds PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC\n"
-             "Use only a verified Duo Lite board and the stock UI's already authorized DRM descriptors.");
-#ifdef DUO_WITH_OFFSCREEN_IMPORT
-        puts("  native_caps_offscreen --check-offscreen-buffers PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC HEX_MODIFIER");
-#endif
-        return 0;
-    }
-    const int query_only = argc == 8 && !strcmp(argv[1], "--query-borrowed-fds");
-#ifdef DUO_WITH_OFFSCREEN_IMPORT
-    const int check_import = argc == 9 && !strcmp(argv[1], "--check-offscreen-buffers");
-    uint64_t requested = 0;
-    if (check_import && !get_modifier(argv[8], &requested))
-        return failure("explicit-hex-modifier-required");
-    if (!query_only && !check_import)
-#else
-    if (!query_only)
-#endif
-        return failure("explicit-borrowed-descriptors-required");
-    uint32_t args[6];
-    for (int i = 0; i < 6; ++i)
-        if (!get_uint(argv[i+2], &args[i]))
-            return failure("invalid-numeric-descriptor-or-object");
     if (args[0] < 3 || args[0] > INT_MAX || args[1] < 3 || args[1] > INT_MAX ||
         args[0] == args[1] || !args[2] || !args[3] || !args[4] || !args[5] ||
         args[2] == args[4] || args[3] == args[5])
@@ -391,3 +369,57 @@ int main(int argc, char **argv)
     puts("capabilities only: no BO allocation, buffer import, queue submit or scanout");
     return 0;
 }
+
+#ifdef DUO_IN_PROCESS_OWNER
+int duo_qualify_owned_offscreen(const struct duo_owner_snapshot *s)
+{
+    const uint32_t args[6] = {(uint32_t)s->primary_fd, (uint32_t)s->render_fd,
+                             s->top_plane, s->top_crtc, s->bottom_plane, s->bottom_crtc};
+    return qualify(args, 1, s->modifier);
+}
+#else
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+static int get_modifier(const char *s, uint64_t *value)
+{
+    if (strncmp(s, "0x", 2)) return 0;
+    s += 2;
+    const size_t n = strlen(s);
+    if (!n || n > 16 || strspn(s, "0123456789abcdefABCDEF") != n) return 0;
+    *value = strtoull(s, NULL, 16);
+    return *value != DRM_FORMAT_MOD_INVALID;
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--help")) {
+        puts("Diagnostic only; no display operations.\n"
+             "  native_caps --query-borrowed-fds PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC\n"
+             "Use only a verified Duo Lite board and the stock UI's already authorized DRM descriptors.");
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+        puts("  native_caps_offscreen --check-offscreen-buffers PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC HEX_MODIFIER");
+#endif
+        return 0;
+    }
+    const int query_only = argc == 8 && !strcmp(argv[1], "--query-borrowed-fds");
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+    const int check_import = argc == 9 && !strcmp(argv[1], "--check-offscreen-buffers");
+    uint64_t requested = 0;
+    if (check_import && !get_modifier(argv[8], &requested))
+        return failure("explicit-hex-modifier-required");
+    if (!query_only && !check_import)
+#else
+    if (!query_only)
+#endif
+        return failure("explicit-borrowed-descriptors-required");
+    uint32_t args[6];
+    for (int i = 0; i < 6; ++i)
+        if (!get_uint(argv[i+2], &args[i]))
+            return failure("invalid-numeric-descriptor-or-object");
+    return qualify(args
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+                   , check_import, requested
+#endif
+                   );
+}
+#endif
