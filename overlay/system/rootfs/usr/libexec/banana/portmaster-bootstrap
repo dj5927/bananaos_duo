@@ -15,6 +15,8 @@ import zipfile
 
 URL = 'https://github.com/PortsMaster/PortMaster-GUI/releases/download/2026.10.03-1041/PortMaster.zip'
 SHA256 = '6e4fa938c39efdb9237aa9973b3ce3f318242ada171f26cd72511b09e393fdf2'
+OFFICIAL_ZIP_BYTES = 24_131_471
+PACKED_SEED = Path('/usr/share/banana/portmaster-seed/PortMaster.zip')
 SHORTCUT = '#!/bin/sh\nexec /usr/libexec/banana/portmaster-bootstrap --launch\n'
 DATA = Path('/data')
 PORTS = DATA / 'roms/ports'
@@ -130,6 +132,9 @@ def prepare(ports, lock, announce):
             if local.is_file():
                 announce('Installing PortMaster from the local official ZIP.')
                 install(local, ports)
+            elif PACKED_SEED.is_file():
+                announce('Installing PortMaster from the local image seed.')
+                install(PACKED_SEED, ports)
             else:
                 announce('First run: downloading the official PortMaster package. Connect Wi-Fi.')
                 download_and_install(ports)
