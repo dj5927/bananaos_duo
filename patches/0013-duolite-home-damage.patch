@@ -1,0 +1,98 @@
+diff --git a/ui/src/kms.cpp b/ui/src/kms.cpp
+index 404fdaa..e132f3e 100644
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -370,6 +370,7 @@ namespace banana
+ 			pn.front = 0;
+ 			pn.missed[0] = Damage();
+ 			pn.missed[1] = Damage();
++			pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 			drmSetMaster(fd);
+ 			drmModeSetCrtc(fd, pn.crtc, pn.buf[0].fb, 0, 0, &pn.conn, 1, (drmModeModeInfo*)pn.mode);
+ 		}
+@@ -447,7 +448,7 @@ namespace banana
+ 		leased = -1;
+ 	}
+ 
+-	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2])
++	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial)
+ 	{
+ 		if (fd < 0 || pending) return false;
+ 		bool any = false;
+@@ -468,7 +469,16 @@ namespace banana
+ 			// only the columns that changed: the scanout buffer is uncached, every byte written costs
+ 			size_t n = (size_t)(d.x1 - d.x0) * 4;
+ 			if (pn.rotation || pn.width != sw || pn.height != H)
+-				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H);
++			{
++				ScanoutRect changed{d.x0, d.y0, d.x1, d.y1};
++				// Keep the same two-buffer KMS event/lifetime. Partial writes
++				// use canvas damage unioned with the back buffer's missed frame.
++				const bool partial = homeDamageTrial && s == 0 && leased < 0 &&
++					pn.rotation == 270 && pn.transformedValid[back];
++				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H,
++					partial ? &changed : nullptr);
++				pn.transformedValid[back] = true;
++			}
+ 			else
+ 				for (int y = d.y0; y < d.y1; y++)
+ 					memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, screens[s] + (size_t)y * sw + d.x0, n);
+@@ -486,6 +496,7 @@ namespace banana
+ 				// (1 s) ran out, and without the master every flip and every modeset failed: the panels kept the old
+ 				// picture while frames were drawn for nobody (the first-boot arrival "froze", 2026-10-27)
+ 				failedFlips++;
++				pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 				drmSetMaster(fd);
+ 				if (drmModeSetCrtc(fd, pn.crtc, bf.fb, 0, 0, &pn.conn, 1, (drmModeModeInfo*)pn.mode) != 0) failedSets++;
+ 				pn.front = back;
+diff --git a/ui/src/kms.h b/ui/src/kms.h
+index e7f8d6a..2a9d0a2 100644
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -43,7 +43,7 @@ namespace banana
+ 		bool masterAtOpen = false;	// the master was had at open() (else another program still held it after the wait)
+ 		int failedFlips = 0, failedSets = 0;	// page flips refused, and of those not put up by a modeset either (no master)
+ 		// the composed screens (rows of width() words) and what changed on each since the last present
+-		bool present(const uint32_t* const screens[2], const Damage dmg[2]);
++		bool present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial = false);
+ 		void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+@@ -70,7 +70,7 @@ namespace banana
+ 
+ 	private:
+ 		struct Buf { uint32_t handle = 0, fb = 0, pitch = 0; uint64_t size = 0; uint8_t* map = nullptr; };
+-		struct Panel { uint32_t conn = 0, crtc = 0; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; int width = 0, height = 0, rotation = 0; };
++		struct Panel { uint32_t conn = 0, crtc = 0; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; bool transformedValid[2] = {}; int width = 0, height = 0, rotation = 0; };
+ 		int fd = -1, W = 0, H = 0, pending = 0, leased = -1;
+ 		bool menuOwnsLeased = false;
+ 		int canvasW[2] = {};
+diff --git a/ui/src/main.cpp b/ui/src/main.cpp
+index e600438..45914e1 100644
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -2394,6 +2394,8 @@ int main(int argc, char** argv)
+ 	double dispRetryAt = 0;	// the panels after a game: opened again until they come back
+ 	bool shuttingDown = false;	// SIGTERM: rcK (a shutdown or a restart), so the shutdown animation plays
+ 	double gameEnded = -1e9;
++	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
++	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
+ 	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
+ 	int lastMinute = -1;
+ 	pkmn::Companion companion;	// the game panel's Pokémon companion (pokemon.h), for the game running
+@@ -3508,7 +3510,14 @@ int main(int argc, char** argv)
+ 			const uint32_t* scr[2] = { be.pixels(0), be.pixels(1) };
+ 			Damage dmg[2] = { be.takeDamage(0), be.takeDamage(1) };
+ 			double t0 = nowMs();
+-			bool flipped = disp.present(scr, dmg);
++			bool homeMotion = false;
++			if (homeDamageTrial)
++			{
++				std::lock_guard<std::mutex> l(worker.uiLock);
++				homeMotion = !settingsView.isOpen() &&
++					(ui->view() == rnds::UI::HOME || ui->view() == rnds::UI::LIBRARY);
++			}
++			bool flipped = disp.present(scr, dmg, homeMotion);
+ 			fstat.present(t0, nowMs() - t0, flipped);
+ 			drawn = false;
+ 			// a frame that changed nothing on the panels flips nothing, so no flip event paces the next one: it waits a

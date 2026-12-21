@@ -7,9 +7,11 @@
 
 namespace banana
 {
+	struct ScanoutRect { int x0, y0, x1, y1; };
+
 	// Fit a logical canvas into a native panel, with clockwise rotation and black borders.
-	inline void fitScanout(uint8_t* dst, size_t pitch, int width, int height, int rotation,
-		const uint32_t* src, int sw, int sh)
+	inline size_t fitScanout(uint8_t* dst, size_t pitch, int width, int height, int rotation,
+		const uint32_t* src, int sw, int sh, const ScanoutRect* changed = nullptr)
 	{
 		bool sideways = rotation == 90 || rotation == 270;
 		int ow = sideways ? height : width, oh = sideways ? width : height;
@@ -43,11 +45,34 @@ namespace banana
 			if (at >= 0 && at < span)
 				rows[y] = sideways ? sourceX(at, span) : (int)((int64_t)at * sh / span) * sw;
 		}
-		for (int y = 0; y < height; y++)
+		int x0 = 0, y0 = 0, x1 = width, y1 = height;
+		if (changed)
+		{
+			// The caller already initialized the whole buffer with this geometry;
+			// inverse nearest-neighbor spans only touch pixels mapped to damage.
+			// The original forward sampling/rounding is shared with the full copy.
+			auto span = [sw](const std::vector<int>& map, bool sourceY, int lo, int hi, int& begin, int& end)
+			{
+				begin = (int)map.size(); end = 0;
+				for (size_t i = 0; i < map.size(); ++i)
+				{
+					if (map[i] < 0) continue;
+					int at = sourceY ? map[i] / sw : map[i];
+					if (at >= lo && at < hi) { begin = std::min(begin, (int)i); end = (int)i + 1; }
+				}
+			};
+			span(columns, sideways,
+				sideways ? changed->y0 : changed->x0, sideways ? changed->y1 : changed->x1, x0, x1);
+			span(rows, !sideways,
+				sideways ? changed->x0 : changed->y0, sideways ? changed->x1 : changed->y1, y0, y1);
+			if (x0 >= x1 || y0 >= y1) return 0;
+		}
+		for (int y = y0; y < y1; y++)
 		{
 			auto row = reinterpret_cast<uint32_t*>(dst + (size_t)y * pitch);
-			for (int x = 0; x < width; x++)
+			for (int x = x0; x < x1; x++)
 				row[x] = rows[y] >= 0 && columns[x] >= 0 ? src[(size_t)rows[y] + columns[x]] : 0;
 		}
+		return (size_t)(x1 - x0) * (y1 - y0);
 	}
 }
