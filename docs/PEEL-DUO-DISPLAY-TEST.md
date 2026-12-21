@@ -33,6 +33,19 @@ producer's EGL context, framebuffer, viewport, scissor and mask after every
 draw and teardown. It is not a test of the core's Libretro environment
 negotiation, physical Adreno/KMS, menus, input, performance, or a running game.
 
+### Optional synthetic plugin startup gate
+
+On a Linux host with Mesa EGL/GLES development packages, run
+`sh tests/run-peel-duo-pattern-startup.sh /path/to/libretro-include`.
+Pass the directory containing `libretro.h` from the verified upstream source
+bundle. The test compiles and loads only this package's fixed synthetic pattern.
+It negotiates the Libretro GLES3 environment, renders its first two frames,
+checks that an injected pointer is drawn only on the lower image, reads the
+oriented top and bottom colors at actual Duo panel dimensions, and tears down
+the callback and compositor. It needs no content file, save data, or DRM card.
+Software GLES verifies the synthetic path only; the official full GUI, physical
+Adreno/KMS and device input still require their own checks.
+
 ### Optional image dependency audit
 
 After building the image, run
