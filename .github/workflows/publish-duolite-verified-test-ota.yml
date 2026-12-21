@@ -1,0 +1,148 @@
+name: Publish verified Duo Lite test OTA
+on:
+  push:
+    branches: ['release/duolite-080-alpha1-ota-metadata-50850427112']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: duolite-publish-v0.8.0-alpha.1
+  cancel-in-progress: false
+jobs:
+  test-ota:
+    if: github.repository == 'dj5927/bananaos_duo'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: dj5927/bananaos_duo
+      BUILD_RUN: '50850427112'
+      BUILD_JOB: '156950732372'
+      ARTIFACT: '17465866720'
+      SOURCE: a82df78210ab2aaf0a932cb5994acd5347ff82e6
+      ZIP_SHA: ba44b6b97ad1ccb09754a3e5b036dcab7a93e698d5c001d6317ad3d71e52b45b
+      VERSION: 0.8.0-alpha.1
+      TAG: v0.8.0-alpha.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Verify exact successful build and check unused tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" |
+            jq -e --arg head "$SOURCE" '.head_sha == $head and .conclusion == "success"'
+          gh api "repos/$GH_REPO/actions/jobs/$BUILD_JOB" |
+            jq -e --arg run "$BUILD_RUN" '.run_id == ($run | tonumber) and .conclusion == "success" and any(.steps[]; .name == "Verify complete staged artifact hashes" and .conclusion == "success")'
+          gh api "repos/$GH_REPO/actions/artifacts/$ARTIFACT" |
+            jq -e --arg run "$BUILD_RUN" --arg head "$SOURCE" --arg digest "sha256:$ZIP_SHA" \
+              '.workflow_run.id == ($run | tonumber) and .workflow_run.head_sha == $head and .name == "duolite-firmware" and .digest == $digest and .expired == false'
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "The target release already exists. Refusing replacement."; exit 1
+          fi
+          test -z "$(git ls-remote --tags "https://github.com/$GH_REPO.git" "refs/tags/$TAG")"
+      - name: Fetch original runner artifact and verify every built file
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v unsquashfs >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends squashfs-tools
+          fi
+          df -h .
+          curl -fsSL --retry 3 --max-time 900 \
+            -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/$GH_REPO/actions/artifacts/$ARTIFACT/zip" -o build-artifact.zip
+          printf '%s  build-artifact.zip\n' "$ZIP_SHA" | sha256sum --strict -c
+          python3 - <<'PY'
+          import os, re, shutil, zipfile
+          from pathlib import Path, PurePosixPath
+          version=re.escape(os.environ["VERSION"])
+          valid=re.compile(rf"banana-duolite-{version}(?:\.img\.gz|\.update\.tar|-sources\.tar\.gz(?:\.part[0-9]{{3}})?)|release-manifest\.json|SHA256SUMS-duolite\.txt")
+          stage=Path("verified-dist")
+          stage.mkdir()
+          with zipfile.ZipFile("build-artifact.zip") as z:
+              entries=z.infolist()
+              if len(entries)>25:
+                  raise RuntimeError("unexpected artifact inventory")
+              for i in entries:
+                  if i.is_dir() and i.filename=="dist/":
+                      continue
+                  q=PurePosixPath(i.filename)
+                  if (q.parts not in ((q.name,),("dist",q.name)) or not valid.fullmatch(q.name)
+                          or i.file_size<=0 or i.file_size>=2*1024**3 or i.external_attr>>28==0xA):
+                      raise RuntimeError("unexpected artifact member " + q.name)
+                  with z.open(i) as src,(stage/q.name).open("xb") as dest:
+                      shutil.copyfileobj(src,dest,4<<20)
+          PY
+          rm build-artifact.zip
+          (
+            cd verified-dist
+            sha256sum --strict -c SHA256SUMS-duolite.txt
+            jq -e --arg head "$SOURCE" --arg v "$VERSION" '.board=="duolite" and .port_commit==$head and .version==$v and .includes_user_data==false and (.components|length)==3' release-manifest.json
+          )
+      - name: Verify trial OTA from alpha.65 in both file-backed slots
+        shell: bash
+        run: |
+          set -euo pipefail
+          stock="$RUNNER_TEMP/banana-duolite-0.1.0-alpha.65.update.tar"
+          curl -fsSL --retry 3 --max-time 400 "https://github.com/$GH_REPO/releases/download/v0.1.0-alpha.65/banana-duolite-0.1.0-alpha.65.update.tar" -o "$stock"
+          target="$PWD/verified-dist/banana-duolite-$VERSION.update.tar"
+          expected="$(awk -v name="$(basename "$target")" '$2==name {print $1}' verified-dist/SHA256SUMS-duolite.txt)"
+          test "${#expected}" -eq 64
+          python3 -B scripts/check-file-backed-ota.py --candidate "$target" --version "$VERSION" \
+            --candidate-sha256 "$expected" --kernel-build-metadata-sha256 baaaeb334a00e270f7be610c7d6e41e10bbec0b36ad688c8db0776cc7df554cf --stock65 "$stock" --unsquashfs "$(command -v unsquashfs)" --libs /usr/lib/x86_64-linux-gnu
+      - name: Draft test release and verify every remote asset before publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd verified-dist
+          shopt -s nullglob
+          ota="banana-duolite-$VERSION.update.tar"
+          src=( "banana-duolite-$VERSION-sources.tar.gz" "banana-duolite-$VERSION-sources.tar.gz".part* )
+          if [[ ! -f "${src[0]}" ]]; then src=( "${src[@]:1}" ); fi
+          test "${#src[@]}" -gt 0
+          if [[ "${src[0]}" == *.part* ]]; then
+            for i in "${!src[@]}"; do
+              printf -v suffix 'part%03d' "$i"
+              [[ "${src[$i]}" == *".$suffix" ]]
+            done
+          else
+            [[ "${#src[@]}" == 1 ]]
+          fi
+          LC_ALL=C cat -- "${src[@]}" | tar -tzf - > "$RUNNER_TEMP/duolite-source-members.txt"
+          grep -Fx source/legal-info/manifest.csv "$RUNNER_TEMP/duolite-source-members.txt"
+          grep -Fx source/port/VERSION "$RUNNER_TEMP/duolite-source-members.txt"
+          grep -i 'kairo98' "$RUNNER_TEMP/duolite-source-members.txt" >/dev/null
+          mv SHA256SUMS-duolite.txt "$RUNNER_TEMP/full-build-sha256.txt"
+          for n in "$ota" release-manifest.json "${src[@]}"; do
+            awk -v f="$n" '$2==f {print}' "$RUNNER_TEMP/full-build-sha256.txt" >> SHA256SUMS-duolite.txt
+          done
+          sha256sum --strict -c SHA256SUMS-duolite.txt
+          cat > "$RUNNER_TEMP/release-note.md" <<'NOTES'
+          Retroid Pocket Duo Lite 전용 테스트 OTA. 다른 바나나 기종과 호환되지 않습니다.
+          
+          설정 → 시스템 → 업데이트에서 테스트 버전을 켜면 표시됩니다. 설치 전 진행 중인 게임을 종료하고 저장하세요. 업데이트는 기존 SD의 비활성 슬롯에 설치됩니다. Android 내장 저장소나 OpenABL 설치는 변경하지 않습니다.
+          
+          GitHub Actions 빌드, 파일 무결성, 비활성 A/B 슬롯 검증을 통과했습니다. 실기 부팅·게임 구동은 아직 확인되지 않았습니다.
+          
+          GitHub Actions: https://github.com/dj5927/bananaos_duo/actions/runs/50850427112
+          
+          SHA256SUMS-duolite.txt로 OTA 파일 무결성을 확인할 수 있습니다. 대응 소스가 여러 part 파일로 제공되면 번호순으로 합쳐 tar.gz를 복원하세요.
+          NOTES
+          gh release create "$TAG" --target "$SOURCE" --draft --prerelease --latest=false \
+            --title "Duo Lite $VERSION 테스트 OTA" --notes-file "$RUNNER_TEMP/release-note.md"
+          files=("$ota" release-manifest.json SHA256SUMS-duolite.txt "${src[@]}")
+          gh release upload "$TAG" "${files[@]}"
+          for file in "${files[@]}"; do
+            sha="$(sha256sum "$file" | cut -d' ' -f1)"
+            size="$(stat -c%s "$file")"
+            gh release view "$TAG" --json assets |
+              jq -e --arg f "$file" --arg sha "sha256:$sha" --arg size "$size" \
+                '.assets | any(.name == $f and .digest == $sha and .size == ($size | tonumber) and .state == "uploaded")'
+          done
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName,url |
+            jq -e --arg tag "$TAG" '.tagName==$tag and .isDraft==false and .isPrerelease==true'
