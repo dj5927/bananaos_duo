@@ -24,6 +24,11 @@ PROFILE="/usr/share/banana/duolite/cores/${CORE##*/}.cfg"
 . /usr/libexec/banana/retroarch-controls-duolite
 duolite_ra_controls "$CFG" /run/banana/ra-buttons "${BANANA_SYSTEM:-}" \
     /data/banana/settings.conf /etc/banana/settings.conf
+# A source-only .38 trial, disabled unless deliberately set on this card.
+if [ -r /usr/libexec/banana/retroarch-hotkeys-duolite-trial ]; then
+    . /usr/libexec/banana/retroarch-hotkeys-duolite-trial
+    duolite_ra_hotkeys_trial "$CORE" "${BANANA_SYSTEM:-}" >> "$CFG" || :
+fi
 if [ -f /run/banana/resume-once ] && [ "$(cat /run/banana/resume-once)" = "${BANANA_ROM:-$ROM}" ]; then
     printf 'savestate_auto_load = "true"\nstate_slot = "-1"\n' >> "$CFG"
     rm -f /run/banana/resume-once
