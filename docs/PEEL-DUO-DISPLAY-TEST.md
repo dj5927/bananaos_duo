@@ -39,9 +39,11 @@ After building the image, run
 `python3 tests/audit-peel-duo-runtime.py path/to/rootfs.squashfs` with
 `unsquashfs` and `readelf` on the host. It inspects the installed launcher,
 AArch64 frontend/probe/pattern, the MSM DRI library and their shared-library
-closure in the image without mounting it or running any target binary. This
-can separate a missing file, wrong architecture, or missing ABI export from a
-render-output bug. EGL extension support, buffer import, display ownership, and
+closure in the image without mounting it or running any target binary. It also
+checks ELF version requirements against their actual SONAME providers (for
+example GLIBC, GLIBCXX, ALSA and Mesa). It compares version definitions, not all
+symbol relocations or driver behavior. A wrong architecture, missing export
+or newer ABI version can therefore be separated from a render-output bug. EGL extension support, buffer import, display ownership, and
 visible output can only be checked on the Duo Lite device.
 
 For a device check, open **Peel 3DS Display Test** from the home menu. The
@@ -51,3 +53,23 @@ stay at their respective corners, and touching inside the lower image must
 move the white pointer without moving the top image. Let it end normally and
 verify that both panels return to the launcher. This still measures the
 fixed-size synthetic tile, not an emulator or live resolution changes.
+
+### Standalone source and Duo launch boundary
+
+The latest published beta, [Peel 3DS v0.2.11](https://github.com/ievy3/Peel-3DS/releases/tag/v0.2.11),
+supplies a BananaOS Linux AArch64 installer for RG DS Plus and a distinct
+[corresponding source bundle](https://github.com/ievy3/Peel-3DS/blob/v0.2.11/THIRD_PARTY.md).
+The bundle includes the combined GPLv3 core plus the frontend, menu, component
+licenses and build sources. The package's [Mesa build](https://github.com/ievy3/Peel-3DS/blob/v0.2.11/test-device/mesa/README.md)
+targets Mali-G52/Panfrost; Linux AArch64 on its own does not imply compatible
+Duo Lite/Adreno output. [Peel Brew 3DS](https://github.com/ievy3/Peel-Brew-3DS)
+is a separate project.
+
+A native Duo candidate needs independent AArch64 CPU/ABI and graphics checks:
+A73/ARMv8-A compilation for both frontend and core, the stock Duo dynamic
+loader and versioned system dependencies, the Duo Mesa MSM DRI backend (no
+bundled Panfrost driver or Mali shader objects), the established upper panel
+rotation/lower touch route, and normal return of both panels to the launcher.
+A licensed, unprotected homebrew test can validate first frame/input/exit;
+the synthetic display test is not a substitute for it. Retain Citra and
+existing saves and leave native activation disabled until those checks pass.

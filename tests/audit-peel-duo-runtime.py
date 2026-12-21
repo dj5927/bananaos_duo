@@ -5,6 +5,7 @@ This is a host-side dependency presence check, not a libdrm/EGL device probe.
 It neither mounts the image nor executes any program contained in it.
 """
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -33,12 +34,45 @@ DRIVER = "usr/lib/dri/msm_dri.so"
 INTERP = "lib/ld-linux-aarch64.so.1"
 
 
+def version_tables(report):
+    """Extract GNU version requirements by SONAME and definition names."""
+    needs, defines = {}, set()
+    section = provider = None
+    for line in report.splitlines():
+        if line.startswith("Version ") and " section " in line:
+            section = line.split()[1]
+            provider = None
+        if section == "needs":
+            if match := re.search(r"\bFile:\s+(\S+)\s+Cnt:", line):
+                provider = match[1]
+                needs.setdefault(provider, set())
+            if match := re.search(r"\bName:\s+(\S+)\s+Flags:", line):
+                if provider is None:
+                    raise ValueError("version needs without a provider")
+                needs[provider].add(match[1])
+        elif section == "definition":
+            # Do not confuse parent names or the .dynsym version table with definitions.
+            if match := re.search(r"\bIndex:\s+\d+\s+Cnt:\s+\d+\s+Name:\s+(\S+)", line):
+                defines.add(match[1])
+    return needs, defines
+
+
+def require_versions(consumer, needs, providers):
+    for soname, versions in needs.items():
+        if soname not in providers:
+            raise ValueError(f"/{consumer}: version-table provider {soname} is not a direct dependency")
+        missing = versions - providers[soname]
+        if missing:
+            raise ValueError(f"/{consumer}: /{soname} lacks required ABI version(s): {', '.join(sorted(missing))}")
+
+
 def audit(args, tmp):
     rp = Path(args.image).resolve(strict=True)
+    tool_env = dict(os.environ, LC_ALL="C")
 
     def image_path(name, required=True):
         got = subprocess.run([args.unsquashfs, "-cat", str(rp), name],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=tool_env)
         if got.returncode:
             if not required and b"no matches" in got.stderr:
                 return None
@@ -59,10 +93,11 @@ def audit(args, tmp):
     elf_out = tmp / "image.elf"
     seen = {}
     resolved = {}
+    versions = {}
 
     def readelf(*args_readelf):
         return subprocess.check_output([args.readelf, "-W", *args_readelf, str(elf_out)],
-                                       text=True, encoding="utf-8", errors="replace")
+                                       text=True, encoding="utf-8", errors="replace", env=tool_env)
 
     def inspect(name, data, symbols=False, program=False):
         if name in seen:
@@ -93,6 +128,7 @@ def audit(args, tmp):
         if re.search(r"\((?:RPATH|RUNPATH)\)[^\n]*\[[^\]]+\]", dyn):
             raise ValueError(f"/{name}: RPATH/RUNPATH requires separate audit")
         deps = tuple(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dyn))
+        versions[name] = version_tables(readelf("--version-info"))
         seen[name] = deps
         for dep in deps:
             library(dep)
@@ -117,12 +153,15 @@ def audit(args, tmp):
     inspect(DRIVER, image_path(DRIVER))
     for name in DRIVER_SYMBOLS:
         library(name)  # also covers explicit dlopen/dlsym dependencies
+    for consumer, (needs, _) in versions.items():
+        require_versions(consumer, needs, {soname: versions[resolved[soname]][1]
+                                           for soname in seen[consumer]})
     for command in ("timeout", "mktemp", "grep", "cut"):
         paths = (f"usr/bin/{command}", f"bin/{command}")
         if not any(image_path(p, required=False) is not None for p in paths):
             raise ValueError(f"launcher command not found in image: {command}")
     print(f"PASS {release}: AArch64 frontend, probe, pattern and MSM DRI target; "
-          f"{len(resolved)} shared libraries resolved; pattern ABI and EGL/GBM/GLES exports exist")
+          f"{len(resolved)} shared libraries resolved; GNU ABI versions, pattern ABI and EGL/GBM/GLES exports exist")
     print("Not validated: device EGL extension support, modifier/import/scanout, DRM ownership, or live geometry.")
 
 
