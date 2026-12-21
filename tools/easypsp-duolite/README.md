@@ -35,3 +35,7 @@ Keep the `psp` platform, ROM directory and other core selection intact. Preserve
 Before changing the default, test real two-panel ownership, Adreno/MSM scanout, rotation, touch, save/load, fast-forward/FPS, suspend/resume and display restoration. Keep other platforms and owners unaffected.
 
 New C++ files/patch additions are GPL-2.0-or-later, following the EasyPSP/PPSSPP sources. No external binaries, firmware artifacts, game files, game assets, runtime configurations or secrets are included.
+
+## Mock lifecycle rollback
+
+From this folder, run `c++ -std=c++17 -O2 -Wall -Wextra -Wconversion -Werror test-lifecycle.cpp -o /tmp/easypsp-lifecycle-test` and then `/tmp/easypsp-lifecycle-test` (choose a scratch location with free space). The fake adapter acquires upper, lower, lower touch and frame routing as a pair, rolls back in reverse order at every injected failure, and rejects stale or mixed ownership. It does not implement real leases or driver access and is not connected to the firmware launcher.
