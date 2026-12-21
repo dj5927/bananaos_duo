@@ -1,0 +1,56 @@
+diff --git a/ui/src/kms.cpp b/ui/src/kms.cpp
+index 404fdaa..6a5985a 100644
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -544,6 +544,24 @@ namespace banana
+ 		return after;
+ 	}
+ 
++#ifdef BANANA_DUO_EASYCAST_OWNER_TRIAL
++    duo_owner_result Display::easyCastOffscreenTrial(int renderFd, uint64_t modifier,
++                                                    bool optIn) const
++    {
++        if (!optIn || fd < 3 || renderFd < 3)
++            return DUO_OWNER_UNAVAILABLE;
++        if (handOver || leased != -1 || pending != 0 || lightWaiting != 0)
++            return DUO_OWNER_DISPLAY_BUSY;
++        if (p[0].front < 0 || p[0].front > 1 || p[1].front < 0 || p[1].front > 1)
++            return DUO_OWNER_UNQUALIFIED;
++        const duo_ui_owner_state current = {
++            1, fd, renderFd, leased, 0, p[0].crtc, p[0].buf[p[0].front].fb,
++            p[1].crtc, p[1].buf[p[1].front].fb, modifier
++        };
++        return duo_ui_owner_try(&current);
++    }
++#endif
++
+ 	int Display::lease(int s)
+ 	{
+ 		if (fd < 0 || s < 0 || s > 1) return -1;
+diff --git a/ui/src/kms.h b/ui/src/kms.h
+index e7f8d6a..33b601b 100644
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -4,6 +4,9 @@
+ #include <cstdint>
+ #include <string>
+ #include "colors.h"
++#ifdef BANANA_DUO_EASYCAST_OWNER_TRIAL
++#include "ui_owner_hook.h"
++#endif
+ 
+ namespace banana
+ {
+@@ -56,6 +59,12 @@ namespace banana
+ 		// program's DRM device, or -1. present() and restore() leave the screen alone until close().
+ 		int lease(int s);
+ 		int leasedScreen() const { return leased; }
++#ifdef BANANA_DUO_EASYCAST_OWNER_TRIAL
++        // Trusted diagnostic caller only, on the owner thread while idle.
++        // The renderer must already be open and owned by this same process.
++        duo_owner_result easyCastOffscreenTrial(int renderFd, uint64_t modifier,
++                                              bool optIn = false) const;
++#endif
+         // Only while the leased renderer is paused and stopped by the OS host.
+         void originalMenu(bool on) { menuOwnsLeased = on; }
+ 		// the display controller's interrupt storm (VOP2 POST_BUF_EMPTY, a panel's scanout underflowing ~100k times a

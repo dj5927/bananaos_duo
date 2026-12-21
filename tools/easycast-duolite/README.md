@@ -230,3 +230,36 @@ UI's primary FD or convert the one-panel game lease. A future trusted owner
 integration must supply both FDs and current plane/CRTC IDs within its normal
 display transition guard. Link this only into that owner, not its game launcher.
 `sh test-owner-bridge.sh` verifies the boundary with pipe FDs and mocks off-device.
+
+### Opt-in UI owner hook dry run
+
+`0002-opt-in-ui-owner-trial.patch` is an **unapplied** development patch for
+`ui/src/kms.cpp` and `ui/src/kms.h`, after the pinned upstream source has the
+normal Duo patch applied. It has no caller, menu entry, service, or package.
+Without `BANANA_DUO_EASYCAST_OWNER_TRIAL` the stock Display exposes no trial
+method. The optional method also requires an explicit true opt-in from trusted
+UI code and an already-owned valid render FD; there is no FD environment option.
+
+The hook uses read-only KMS plane queries with the owner's existing settings.
+Both planes must currently be primary, attached to the right CRTC, and showing
+that CRTC's last settled owner framebuffer. No eligible plane is substituted for
+a current one, and failure to see a primary plane does not set client caps.
+The existing qualifier also rejects missing fence properties rather than
+changing the owner's client caps to make atomic-only properties visible.
+Pending flips, any leased panel, a missing FD, or close-on-exec disabled stop
+before KMS plane reads. No device open, descriptor transfer, lease creation,
+modeset, or scanout is added. Existing Flycast and the game lease are unchanged.
+
+For a separate test build only, apply the patch after `patches/0001-duo-lite.patch`.
+Compile the patched UI with `BANANA_DUO_EASYCAST_OWNER_TRIAL`, and add this
+folder to its include path. Build `native_caps.c` as C with
+`DUO_IN_PROCESS_OWNER` and `DUO_WITH_OFFSCREEN_IMPORT`; also link
+`shared_format.c offscreen_import.c offscreen_pair.c owner_bridge.c ui_owner_hook.c`
+with libdrm, libvulkan and libgbm from its Linux SDK. The existing owner must
+supply the already-authorized FD and the fixed stock Turnip ICD at session entry;
+this patch does not add either to alpha.65. Only then can the trusted owner call
+`Display::easyCastOffscreenTrial(renderFd, modifier, true)` while quiescent.
+
+`test-ui-owner-hook.sh /local/path/to/BananaLinux.git` reconstructs the patched
+KMS after checking the pinned commit and compiles both default and opt-in builds.
+The synthetic fixture must not be mistaken for testing either screen on hardware.
