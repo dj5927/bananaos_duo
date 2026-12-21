@@ -167,3 +167,14 @@ This is not a full upstream emulator build or a physical qualification.
 The patch requires copying its new header to the same upstream renderer
 directory before any future full-source compile. None of these files is wired
 into the firmware package or a deployed launcher.
+
+The audited 0.3.3 `VulkanContext::EndFrame` submits the optional overlay
+command first, then the main command, on `graphicsQueue`, using the renderer's
+already-reset `drawFences[currentImage]`. A later native provider can hand
+that exact pair to `duo_queue_start_frame` without submitting either command
+twice or creating a second fence for the slot. The helper never resets or
+destroys a borrowed fence. The renderer must have waited for the previous
+slot generation and must drain the export ticket before resetting the
+fence again. Malformed or repeated command-buffer handles are rejected.
+The mock verifies command order and the borrowed-fence ownership; this
+call is deliberately not installed in the actual renderer yet.

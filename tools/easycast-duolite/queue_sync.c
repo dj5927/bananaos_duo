@@ -4,12 +4,15 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-enum duo_queue_result duo_queue_start(VkDevice device, VkQueue queue,
-                                      VkCommandBuffer command,
-                                      struct duo_queue_ticket *ticket)
+enum duo_queue_result duo_queue_start_frame(VkDevice device, VkQueue queue,
+                                            const VkCommandBuffer *commands,
+                                            uint32_t count, VkFence owner_reset_fence,
+                                            struct duo_queue_ticket *ticket)
 {
     if (!device || !queue || !ticket || ticket->done || ticket->signal ||
-        ticket->owns_fd || ticket->quarantined)
+        ticket->owns_fd || ticket->quarantined || count > 2 || (!!commands != !!count) ||
+        (count && !commands[0]) ||
+        (count == 2 && (!commands[1] || commands[0] == commands[1])))
         return DUO_QUEUE_BAD_ARGUMENT;
 
     PFN_vkGetSemaphoreFdKHR get_sync =
@@ -25,19 +28,20 @@ enum duo_queue_result duo_queue_start(VkDevice device, VkQueue queue,
     };
     const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkSemaphore signal = VK_NULL_HANDLE;
-    VkFence done = VK_NULL_HANDLE;
+    VkFence done = owner_reset_fence;
     if (vkCreateSemaphore(device, &sem_info, NULL, &signal) != VK_SUCCESS || !signal)
         return DUO_QUEUE_SETUP_FAILED;
-    if (vkCreateFence(device, &fence_info, NULL, &done) != VK_SUCCESS || !done) {
+    if (!done && (vkCreateFence(device, &fence_info, NULL, &done) != VK_SUCCESS || !done)) {
         vkDestroySemaphore(device, signal, NULL);
         return DUO_QUEUE_SETUP_FAILED;
     }
 
-    *ticket = (struct duo_queue_ticket){.done=done, .signal=signal, .sync_fd=-1};
+    *ticket = (struct duo_queue_ticket){.done=done, .signal=signal,
+                                       .sync_fd=-1, .owns_done=!owner_reset_fence};
     const VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .commandBufferCount = command ? 1u : 0u,
-        .pCommandBuffers = command ? &command : NULL,
+        .commandBufferCount = count,
+        .pCommandBuffers = commands,
         .signalSemaphoreCount = 1,
         .pSignalSemaphores = &signal
     };
@@ -67,6 +71,14 @@ enum duo_queue_result duo_queue_start(VkDevice device, VkQueue queue,
     return DUO_QUEUE_FD_READY;
 }
 
+enum duo_queue_result duo_queue_start(VkDevice device, VkQueue queue,
+                                      VkCommandBuffer command,
+                                      struct duo_queue_ticket *ticket)
+{
+    return duo_queue_start_frame(device,queue,command ? &command : NULL,
+                                 command ? 1u : 0u,VK_NULL_HANDLE,ticket);
+}
+
 int duo_queue_take_fd(struct duo_queue_ticket *ticket)
 {
     if (!ticket || !ticket->owns_fd || ticket->quarantined || ticket->sync_fd < 0)
@@ -93,7 +105,8 @@ enum duo_queue_result duo_queue_try_drain(VkDevice device, struct duo_queue_tick
     if (ticket->owns_fd)
         close(ticket->sync_fd);
     vkDestroySemaphore(device,ticket->signal,NULL);
-    vkDestroyFence(device,ticket->done,NULL);
+    if (ticket->owns_done)
+        vkDestroyFence(device,ticket->done,NULL);
     *ticket = (struct duo_queue_ticket){.sync_fd=-1};
     return DUO_QUEUE_DONE;
 }

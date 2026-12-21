@@ -24,6 +24,7 @@ struct duo_queue_ticket {
     VkSemaphore signal;
     int sync_fd;
     int owns_fd;
+    int owns_done;
     int quarantined;
 };
 
@@ -34,6 +35,16 @@ struct duo_queue_ticket {
 enum duo_queue_result duo_queue_start(VkDevice device, VkQueue queue,
                                       VkCommandBuffer command,
                                       struct duo_queue_ticket *ticket);
+
+/* Exact EndFrame-shaped submission: at most overlay + main, in supplied
+ * order. A caller-owned fence must represent that slot's new generation:
+ * the caller has waited for old use to finish and reset it exactly once.
+ * It remains caller-owned; this function never resets or destroys it.
+ * VK_NULL_HANDLE requests a private fence as in duo_queue_start. */
+enum duo_queue_result duo_queue_start_frame(VkDevice device, VkQueue queue,
+                                            const VkCommandBuffer *commands,
+                                            uint32_t count, VkFence owner_reset_fence,
+                                            struct duo_queue_ticket *ticket);
 
 /* Transfer a real usable exported fd once. Never translates -1 into a
  * fabricated fence. Return -1 if not available; caller owns success. */
