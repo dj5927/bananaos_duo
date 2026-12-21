@@ -1,0 +1,111 @@
+name: Qualify exact Duo Lite boot payload
+on:
+  push:
+    branches: ['qa/duolite-080-alpha1-boot-diff-50850427112']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  boot-diff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify and compare two exact firmware boot payloads without installing or rebuilding
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 --max-time 600 -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/dj5927/bananaos_duo/actions/artifacts/17465866720/zip" -o candidate.zip
+          echo 'ba44b6b97ad1ccb09754a3e5b036dcab7a93e698d5c001d6317ad3d71e52b45b  candidate.zip' | sha256sum --strict -c
+          curl -fsSL --retry 2 --max-time 300 -o stock.tar \
+            https://github.com/dj5927/bananaos_duo/releases/download/v0.1.0-alpha.65/banana-duolite-0.1.0-alpha.65.update.tar
+          echo '818b9fcfe4cbb999a95619fcc7eacefedf7b09431e51c622042f462aaa248f8a  stock.tar' | sha256sum --strict -c
+          python3 - <<'PY'
+          import gzip, hashlib, json, re, shutil, struct, tarfile, zipfile
+          from pathlib import Path
+          board="sm6125-retroid-pocket-duo-lite.dtb"
+          chosen="banana-duolite-0.8.0-alpha.1.update.tar"
+          def sha(p):
+              with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+          with zipfile.ZipFile("candidate.zip") as z:
+              names=z.namelist()
+              def exact(n):
+                  matches=[s for s in names if s in (n,'dist/'+n)]
+                  assert len(matches)==1
+                  return matches[0]
+              with z.open(exact(chosen)) as src,open("candidate.tar","xb") as dst:
+                  shutil.copyfileobj(src,dst,4<<20)
+              expected={s.split()[1]:s.split()[0] for s in z.read(exact("SHA256SUMS-duolite.txt")).decode().splitlines()}
+              assert sha(Path("candidate.tar"))==expected[chosen]
+              manifest=json.loads(z.read(exact("release-manifest.json")))
+              assert manifest['port_commit']=="a82df78210ab2aaf0a932cb5994acd5347ff82e6"
+          def parse(path,version,folder):
+              base=Path(folder);base.mkdir()
+              anchor='banana-duolite-'+version+'.update/'
+              with tarfile.open(path) as t:
+                  for n in ('Image',board,'rootfs.squashfs'):
+                      source=t.getmember(anchor+n)
+                      assert source.isfile() and 0<source.size<(1<<30)
+                      with t.extractfile(source) as src,(base/n).open('xb') as dst:
+                          shutil.copyfileobj(src,dst,4<<20)
+              return {n:sha(base/n) for n in ('Image',board,'rootfs.squashfs')}
+          old=parse("stock.tar","0.1.0-alpha.65","old")
+          new=parse("candidate.tar","0.8.0-alpha.1","new")
+          assert new==manifest['components']
+          print('OLD_COMPONENTS',json.dumps(old));print('NEW_COMPONENTS',json.dumps(new))
+          kernels=[Path(d,"Image").read_bytes() for d in ("old","new")]
+          print('KERNEL_INFO')
+          def extract_config(data):
+              i=data.find(b'IKCFG_ST')
+              if i<0:return None
+              j=data.find(b'IKCFG_ED',i+8)
+              if j<0 or j-i>500000:return None
+              return gzip.decompress(data[i+8:j]).decode('ascii')
+          def banner(d):
+              found=[(m.start(),m[0].decode('ascii','replace')) for m in re.finditer(rb'Linux version [ -~]{12,250}',d)]
+              return found[:8]
+          for i,k in enumerate(kernels):
+              print('STOCK' if i==0 else 'CANDIDATE','length',len(k),'aarch64_magic',k[56:60].hex(),'base_header',k[:64].hex(),'banners',banner(k))
+          aa,bb=kernels
+          patches=[]
+          start=None
+          diff=0
+          for pos,(x,y) in enumerate(zip(aa,bb)):
+              if x!=y:
+                  diff+=1
+                  if start is None:start=pos
+              elif start is not None:
+                  if len(patches)<24: patches.append((start,pos))
+                  start=None
+          if start is not None and len(patches)<24:patches.append((start,min(len(aa),len(bb))))
+          print('KERNEL_BYTE_COMPARISON',diff,'compared',min(len(aa),len(bb)),'initial_ranges',patches)
+          for d,k in zip(("old","new"),kernels):
+              c=extract_config(k)
+              if c:Path(d,"kernel.config").write_text(c)
+              print('KCONFIG',d,bool(c),hashlib.sha256(c.encode()).hexdigest() if c else None)
+          PY
+          if ! command -v dtc >/dev/null || ! command -v unsquashfs >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends device-tree-compiler squashfs-tools
+          fi
+          dtb=sm6125-retroid-pocket-duo-lite.dtb
+          for d in old new; do
+            dtc -q -s -I dtb -O dts -o "$d/model.dts" "$d/$dtb"
+            fdtget "$d/$dtb" / model
+            fdtget "$d/$dtb" / compatible
+            for n in update update-duolite-boot; do
+              printf '%s updater %s ' "$d" "$n"
+              unsquashfs -cat "$d/rootfs.squashfs" "usr/libexec/banana/$n" | sha256sum
+            done
+            unsquashfs -ll "$d/rootfs.squashfs" | awk '/squashfs-root\/lib\/modules\/[[:alnum:]._-]+$/ {print $NF}'
+          done
+          if cmp -s old/model.dts new/model.dts; then
+            echo 'Normalized DTS identical'
+          else
+            diff -u old/model.dts new/model.dts | head -180 || true
+          fi
+          if test -f old/kernel.config && test -f new/kernel.config; then
+            diff -u old/kernel.config new/kernel.config | head -140 || true
+          fi
