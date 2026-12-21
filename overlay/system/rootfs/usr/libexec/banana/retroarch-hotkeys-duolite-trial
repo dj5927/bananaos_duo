@@ -1,0 +1,106 @@
+#!/bin/sh
+# Source-only, opt-in .38 hotkey trial for the .65 PCSX-ReARMed route.
+# No config edits: this helper emits two temporary append-config lines at most.
+duo_ra_trial_hash() {
+    [ -f "$2" ] && [ ! -L "$2" ] || return 1
+    h=$(sha256sum "$2") || return 1
+    [ "${h%% *}" = "$1" ]
+}
+
+duo_ra_trial_settings() {
+    [ -r "$1" ] || return 0
+    awk -v key="$2" '
+        /^[[:space:]]*#/ {next}
+        index($0,"=") {
+            i=index($0,"="); k=substr($0,1,i-1); v=substr($0,i+1)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", k)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+            if (k==key) value=v
+        }
+        END {print value}' "$1"
+}
+
+duo_ra_trial_has_stock_pad() {
+    # Count joystick udev entries once immediately before launch. No event
+    # device is opened. A second or unconfirmed gamepad keeps this trial off.
+    count=0
+    for event in "$1"/sys/class/input/event*; do
+        [ -r "$event/dev" ] || continue
+        IFS= read -r dev < "$event/dev" || return 1
+        case "$dev" in ''|*[!0-9:]*) return 1 ;; esac
+        rule="$1/run/udev/data/c$dev"
+        [ -r "$rule" ] && grep -qx 'E:ID_INPUT_JOYSTICK=1' "$rule" || continue
+        count=$((count + 1))
+        [ "$count" -eq 1 ] || return 1
+        [ "$(cat "$event/device/name" 2>/dev/null)" = "Retroid Pocket Duo Lite Gamepad" ] &&
+        [ "$(cat "$event/device/id/bustype" 2>/dev/null)" = "0003" ] &&
+        [ "$(cat "$event/device/id/vendor" 2>/dev/null)" = "2f24" ] &&
+        [ "$(cat "$event/device/id/product" 2>/dev/null)" = "0001" ] &&
+        [ "$(cat "$event/device/id/version" 2>/dev/null)" = "0001" ] || return 1
+    done
+    [ "$count" -eq 1 ]
+}
+
+duo_ra_trial_no_config_conflict() {
+    cfg_home="$1/data/home/.config/retroarch"
+    cfg_legacy="$1/data/home/.retroarch.cfg"
+    [ ! -L "$cfg_home" ] && [ ! -L "$cfg_home/config" ] || return 1
+    for personal in "$cfg_home/retroarch.cfg" "$cfg_legacy"; do
+        [ ! -L "$personal" ] || return 1
+        [ -e "$personal" ] || continue
+        [ -f "$personal" ] && [ -r "$personal" ] || return 1
+        # Do not infer whether a configured binding / FPS value was a default
+        # or deliberate. Even an explicit "nul", include, or redirect wins.
+        if grep -Eq '^[[:space:]]*(#include[[:space:]]|([iI][nN][pP][uU][tT]_[[:alnum:]_]+|video_font_enable|fps_show|rgui_config_directory|menu_config_directory|config_directory)[[:space:]]*=)' "$personal"; then
+            return 1
+        else
+            [ "$?" -eq 1 ] || return 1
+        fi
+    done
+    # Core, folder and content overrides come after append config. Keep any
+    # PSX override untouched and do not enable over an uncertain effective set.
+    core_cfg="$cfg_home/config/PCSX-ReARMed"
+    [ ! -L "$core_cfg" ] || return 1
+    for personal in "$core_cfg"/*.cfg "$core_cfg"/.*.cfg; do
+        [ ! -e "$personal" ] && [ ! -L "$personal" ] || return 1
+    done
+}
+
+duolite_ra_hotkeys_trial() (
+    # Third parameter supports an inert fixture filesystem; production passes
+    # only the first two and reads real stock metadata bound to literal paths.
+    core=$1 system=$2 root=${3:-}
+    [ "$system" = psx ] && [ "$core" = /usr/lib/libretro/pcsx_rearmed_libretro.so ] || exit 0
+    card="$root/data/banana/settings.conf"
+    defaults="$root/etc/banana/settings.conf"
+    [ "$(duo_ra_trial_settings "$card" ra_hotkeys_038_trial.psx)" = on ] || exit 0
+    reason() {
+        printf 'Duo RetroArch .38 trial: unchanged (%s)\n' "$1" >&2
+        exit 0
+    }
+    [ "$(cat "$root/etc/banana/board" 2>/dev/null)" = duolite ] || reason "different board"
+    for button in l2 r2; do
+        action=$(duo_ra_trial_settings "$card" "ra_btn_$button.psx")
+        [ -n "$action" ] || action=$(duo_ra_trial_settings "$defaults" "ra_btn_$button.psx")
+        [ -z "$action" ] || reason "existing trigger action"
+    done
+    duo_ra_trial_no_config_conflict "$root" || reason "existing RetroArch overrides"
+    duo_ra_trial_has_stock_pad "$root" || reason "unconfirmed or additional joystick"
+    # Bind to known binaries and profiles, not a release-name string alone.
+    # An unsupported revision must be separately qualified in source.
+    duo_ra_trial_hash deb248c5f10598390538864eb2f206305bf2818a8ed45cb3ec3418b6c6f79e89 "$root/usr/share/banana/duolite/retroarch.cfg" &&
+    duo_ra_trial_hash 79976f63cc19d1c5400bbef926812c7198a1d583e2624af09025e60e5cc4cb59 "$root/usr/share/banana/portmaster/gamecontrollerdb-duolite.txt" &&
+    duo_ra_trial_hash fb938c9b58138c6716a98ff88248709d74d197c992a598db6fbaf70311b693b6 "$root/usr/share/libretro/autoconfig/sdl2/retroid-duolite.cfg" &&
+    duo_ra_trial_hash 13143efc7623669a7f3e81981f90c69f2e77986359b43bbc51b07253e1497393 "$root/usr/libexec/banana/retroarch.real" &&
+    duo_ra_trial_hash 68bf394de019ca794b7a2fced42a6849bff0883f935eb18cf345b20663685403 "$root/usr/lib/libSDL2-2.0.so.0.3200.10" &&
+    duo_ra_trial_hash 02ebeaee150a3c1a81b49e05f01524985e49de650d349846e2abd54bfcec3deb "$root$core" ||
+        reason "unqualified RetroArch, core or mapping profile"
+    [ ! -e "$root/usr/share/banana/duolite/cores/${core##*/}.cfg" ] &&
+    [ ! -L "$root/usr/share/banana/duolite/cores/${core##*/}.cfg" ] || reason "unqualified OS core override"
+
+    # Stock already binds Guide (F)+L1/R1/+5. Add Guide+L2 only, and allow
+    # native RetroArch text for the FPS counter in this session. Other stock
+    # disabled notification flags stay disabled.
+    printf '%s\n' 'input_fps_toggle_axis = "+4"' 'video_font_enable = "true"'
+    printf '%s\n' 'Duo RetroArch .38 trial: in-session F+L2 FPS' >&2
+)
