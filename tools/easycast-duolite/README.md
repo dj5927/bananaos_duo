@@ -85,3 +85,27 @@ For a build host with libdrm and Vulkan development files, run
 denial modes. A program reporting common capabilities has not verified GBM BO
 allocation, Vulkan memory import, submitted work, semaphore export, or paired
 atomic test/presentation. The existing physical acceptance gate still applies.
+
+## Third stage: import an unused GBM BO, without rendering or scanout
+
+`offscreen_import.c` adds a private GBM-to-VkImage allocation/import helper;
+there is no CLI/launcher entry. It takes an already qualified one-plane
+ABGR8888 modifier, a borrowed GBM render-node object and a Vulkan device
+created on that exact matching physical device. It rejects different DRM
+render identities, fallback formats/modifiers, unexpected memory planes,
+undersized or unbounded backing storage, and no common compatible memory
+type. It verifies each returned GBM attribute independently before building
+the explicit modifier and plane layout. It imports the DMA-BUF as dedicated
+Vulkan image memory, binds at offset zero, and does not record or submit
+any queue work. It has no KMS operation, including no AddFB, mode set,
+commit or flip. It must not be called in the deployed launcher.
+
+`sh test-offscreen-contract.sh` is separate from the query-only suite; use
+a Linux glibc build host with GBM, libdrm and Vulkan development files.
+It builds/links a metadata fixture that cannot allocate GPU resources and
+a linker-isolated positive/failure-path mock. Wrong render node, rejected
+GPU image/memory requests, bind failure after import, cleanup order and
+single DMA FD ownership were tested with mocked OS/graphics operations.
+The helper is not yet authorized for physical testing. Next, an owner can
+authorize a ROM-free, no-KMS render-node-only allocation/import and export
+one completion fence, before considering an actual paired presentation.
