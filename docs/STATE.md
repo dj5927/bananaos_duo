@@ -4,6 +4,14 @@ Last reviewed: **2026-11-24**. This file records a dated snapshot; check GitHub,
 the device and local manifests before assuming a build is installed or published.
 Stable project rules live in [AGENTS.md](../AGENTS.md), not in this snapshot.
 
+## Duo Lite Peel launcher check (2026-12-21, source branch)
+
+The alpha.65 rootfs selects Citra for the 3DS game list; the separate Peel
+entry is a fixed synthetic display test, not a game launcher. The development
+launcher now records the original display-probe exit status and the panel that
+failed row-order discovery before returning the unchanged public error codes.
+No firmware, core, real device, or OTA was changed by this check.
+
 ## Versions and repositories
 
 | Item | Verified state |
