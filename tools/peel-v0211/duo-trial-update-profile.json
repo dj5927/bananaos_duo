@@ -1,0 +1,10 @@
+{
+  "schema": "bananaos.duolite.peel.update-policy.v1",
+  "board": "duolite",
+  "application": "peel-v0.2.11",
+  "transport": "system-trial-ota-only",
+  "app_checks": false,
+  "app_downloads": false,
+  "app_installs": false,
+  "manual_destination": "bananaos.settings.updates.trial"
+}
