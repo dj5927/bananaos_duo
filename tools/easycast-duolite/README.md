@@ -51,3 +51,37 @@ build ABI, GPL source packaging, game/VMU/audio/input/hotkeys, lower touch,
 frame pacing, timeout/driver error paths, resume/lid and cleanup still require
 verification. Direct scanout/modifier results from EasyPSP or a GLES experiment
 are not evidence that EasyCast's Vulkan import path works.
+
+## Secondary staging: common-buffer and explicit-sync contract
+
+Shipped EasyCast 0.3.3's `drm_presenter.h` opens card0, takes DRM master, and
+allocates linear dumb BOs for its ABGR8888 DMA-BUF import. `duo_drm.h` selects
+the other DSI connector, not the DP bottom panel. Its `adreno.cpp` is
+Android-only; invoking it is not a substitute for Linux Turnip.
+
+`shared_format.c` parses a bounded kernel `IN_FORMATS` blob and intersects the
+two planes' explicit ABGR8888 modifiers; it never assumes linear is supported.
+`native_caps.c` is an optional compiled diagnostic: it validates the native
+Retroid board, pre-opened MSM primary/render FDs, supplied separate plane/CRTC
+pairs, both IN/OUT fence properties, exact Turnip DRM device identity, 1-plane
+DMA-BUF importable formats, and two-way semaphore SYNC_FD support. It refuses
+to query if the launcher has not selected the exact stock Freedreno manifest.
+It requests no DRM master, client caps, buffer allocation, queue submit, mode
+set, commit, or flip. If a physical device exposes render and display as
+different DRM devices, this check deliberately rejects it; do not assume PRIME
+interop without a separate hardware qualification. It has no menu entry.
+
+`fence_contract.c` is independent of DRM and Vulkan. The tests enforce that a
+failed atomic request keeps both producer fences; a successful one releases
+producer FDs and records the retirement fences for the **old** framebuffer;
+failed semaphore import retains userspace ownership; missing or aliased
+successful output quarantines the pair (no resubmit or reuse). An owner may
+reinitialize only a new or fully settled pair, not an outstanding quarantine.
+No real queue or display callback is called by these tests.
+
+For a build host with libdrm and Vulkan development files, run
+`sh test-native-contract.sh`. An isolated SDK can instead provide
+`NATIVE_CFLAGS` and `NATIVE_LIBS`. This command only executes mocks and help/
+denial modes. A program reporting common capabilities has not verified GBM BO
+allocation, Vulkan memory import, submitted work, semaphore export, or paired
+atomic test/presentation. The existing physical acceptance gate still applies.
