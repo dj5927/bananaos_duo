@@ -8,6 +8,9 @@
 #include "shared_format.h"
 #include "vk_import_caps.h"
 #include "active_panels.h"
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+#include "offscreen_pair.h"
+#endif
 
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -248,7 +251,11 @@ static int filter_modifiers(VkPhysicalDevice p, const struct duo_formats *input,
 }
 
 static int probe_vk(const struct stat *primary, const struct stat *render,
-                    const struct duo_formats *input, struct duo_formats *result)
+                    const struct duo_formats *input, struct duo_formats *result
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+                    , int render_fd, int check_import, uint64_t requested
+#endif
+                    )
 {
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
                             .pApplicationName = "EasyCast-Duo-qualification",
@@ -268,11 +275,37 @@ static int probe_vk(const struct stat *primary, const struct stat *render,
                 selected = devices[i];
                 ++matches;
             }
-    const int ok = matches == 1 && sync_file_transfer(selected) &&
+    int ok = matches == 1 && sync_file_transfer(selected) &&
                    filter_modifiers(selected, input, result);
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+    if (ok && check_import) {
+        int found = 0;
+        for (size_t i = 0; i < result->count; ++i)
+            found |= result->modifier[i] == requested;
+        if (!found) {
+            fprintf(stderr, "off-screen import: requested modifier not in qualified set\n");
+            ok = 0;
+        } else {
+            ok = duo_probe_offscreen_pair(render_fd, selected, requested, required,
+                                         sizeof(required) / sizeof(required[0]));
+        }
+    }
+#endif
     vkDestroyInstance(instance, NULL);
     return ok;
 }
+
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+static int get_modifier(const char *s, uint64_t *value)
+{
+    if (strncmp(s, "0x", 2)) return 0;
+    s += 2;
+    const size_t n = strlen(s);
+    if (!n || n > 16 || strspn(s, "0123456789abcdefABCDEF") != n) return 0;
+    *value = strtoull(s, NULL, 16);
+    return *value != DRM_FORMAT_MOD_INVALID;
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -280,9 +313,21 @@ int main(int argc, char **argv)
         puts("Diagnostic only; no display operations.\n"
              "  native_caps --query-borrowed-fds PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC\n"
              "Use only a verified Duo Lite board and the stock UI's already authorized DRM descriptors.");
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+        puts("  native_caps_offscreen --check-offscreen-buffers PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC HEX_MODIFIER");
+#endif
         return 0;
     }
-    if (argc != 8 || strcmp(argv[1], "--query-borrowed-fds"))
+    const int query_only = argc == 8 && !strcmp(argv[1], "--query-borrowed-fds");
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+    const int check_import = argc == 9 && !strcmp(argv[1], "--check-offscreen-buffers");
+    uint64_t requested = 0;
+    if (check_import && !get_modifier(argv[8], &requested))
+        return failure("explicit-hex-modifier-required");
+    if (!query_only && !check_import)
+#else
+    if (!query_only)
+#endif
         return failure("explicit-borrowed-descriptors-required");
     uint32_t args[6];
     for (int i = 0; i < 6; ++i)
@@ -323,8 +368,23 @@ int main(int argc, char **argv)
         drmModeFreeResources(resources);
     if (!have)
         return failure("no-common-explicit-msm-format-or-fences");
-    if (!probe_vk(&primary, &render, &common, &validated))
+    if (!probe_vk(&primary, &render, &common, &validated
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+                  , (int)args[1], check_import, requested
+#endif
+                  )) {
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+        if (check_import)
+            return failure("no-matching-turnip-device-or-offscreen-import");
+#endif
         return failure("no-matching-turnip-device-dmabuf-format-or-sync-fd");
+    }
+#ifdef DUO_WITH_OFFSCREEN_IMPORT
+    if (check_import) {
+        puts("off-screen only: both imports released; no queue submission or scanout");
+        return 0;
+    }
+#endif
     for (size_t i = 0; i < validated.count; ++i)
         printf("ABGR8888 common candidate modifier=0x%016llx\n",
                (unsigned long long)validated.modifier[i]);

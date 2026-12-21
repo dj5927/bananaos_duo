@@ -184,3 +184,21 @@ ABGR8888 modifier, image usage and DMA-BUF importability. The importer rechecks
 the GBM file descriptor's actual render major/minor and returned image limits
 before allocating a BO. Failure does not select another GPU or modifier.
 This only qualifies advertised support, not real import/scanout or a release.
+
+### Optional off-screen two-panel proof
+
+Build the existing diagnostic with `-DDUO_WITH_OFFSCREEN_IMPORT`, adding
+`offscreen_import.c`, `offscreen_pair.c` and libgbm to the native_caps link.
+`sh test-offscreen-pair.sh` compiles that executable and runs host-only mocks;
+it never opens a GPU or display. On a verified Duo Lite session only, an
+explicit `--check-offscreen-buffers PRIMARY_FD RENDER_FD TOP_PLANE TOP_CRTC BOTTOM_PLANE BOTTOM_CRTC 0xMODIFIER`
+can use the stock display owner's already authorized descriptors and one exact
+modifier printed by `--query-borrowed-fds`. The caller must already supply both
+active panels. No standalone display session or fallback is attempted.
+
+The tool binds both 1080x1920 and 1280x960 GBM BOs concurrently on the matched
+Turnip device, then destroys them in reverse order even if the second fails.
+It does not write a display, modeset, create a lease, submit a queue, read game
+files, or install anything. It temporarily allocates GPU memory, so it is an
+explicit diagnostic, not part of read-only query mode or the stock launcher.
+Success proves import/binding for those buffers only, not scanout or gameplay.
