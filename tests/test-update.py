@@ -79,6 +79,27 @@ class Update(unittest.TestCase):
         self.assertIn('root=PARTLABEL=banana-root-b ',(self.boot/'loader/entries/banana-recovery.conf').read_text())
         self.invoke('switch','b');self.assertEqual(self.default(),'b')
         self.assertIn('root=PARTLABEL=banana-root-a ',(self.boot/'loader/entries/banana-recovery.conf').read_text())
+    def test_3ds_library_and_legacy_saves_survive_update_and_rollback(self):
+        # Plain-text sentinels only: no game binaries or actual emulator data.
+        fake = {
+            'roms/3ds/catalog-item.fixture': b'user library',
+            'saves/Citra/persistent.fixture': b'legacy in-game progress',
+            'states/legacy-3ds.fixture': b'legacy quickstate; no conversion',
+            'bios/legacy-citra-dir.fixture': b'user-selected system directory',
+            'retroarch/cores/user-installed.fixture': b'user-installed core placeholder',
+            'banana/settings.conf': b'core.3ds = citra\n',
+            'banana/systems.conf': b'[3ds]\nfolder = custom3ds\n',
+        }
+        for name, payload in fake.items():
+            p=self.data/name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(payload)
+        self.invoke('apply', self.package()); self.assertEqual(self.default(),'b')
+        self.assertEqual({n:(self.data/n).read_bytes() for n in fake}, fake)
+        (self.run/'slot').write_text('b\n')
+        self.invoke('switch','a'); self.assertEqual(self.default(),'a')
+        self.assertEqual({n:(self.data/n).read_bytes() for n in fake}, fake)
+
     def test_interrupted_write(self):
         p=self.package();self.invoke('apply',p,ok=False,DD_FAIL='1');self.assertEqual(self.default(),'a')
         self.assertFalse((self.boot/'b/Image').exists());self.invoke('switch','b',ok=False)
