@@ -2,7 +2,7 @@
 """Exercise actual Duo slot selection and BLS generation on a regular disk image."""
 import os, pathlib, subprocess, tempfile, unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
-HELPER=ROOT/'overlay/system/rootfs/usr/libexec/banana/update-duolite-boot'
+HELPER=ROOT/'build/source/system/rootfs/usr/libexec/banana/update-duolite-boot'
 A='aebc8403-18a1-4105-818f-8967fb3da681'
 B='aebc8403-18a1-4105-818f-8967fb3da682'
 DTB='sm6125-retroid-pocket-duo-lite.dtb'

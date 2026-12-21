@@ -8,6 +8,7 @@
 namespace banana { std::string themedIcon(const std::string&, const std::string& def) { return def; } }
 int main(int argc, char** argv) {
     assert(argc == 2);
+    setenv("BANANA_BOARD", "duolite", 1);
     namespace fs = std::filesystem;
     fs::path root = argv[1]; fs::remove_all(root); fs::create_directories(root/"banana");
     auto write = [](const fs::path& path, const std::string& text) {
@@ -19,6 +20,7 @@ int main(int argc, char** argv) {
     write(root/"assets/systems.cfg", "storeapps apps.png #2eae62 Store\nports ports.png #3d8ec4 PortMaster\n");
     write(root/"systems.conf", "[storeapps]\nfolder="+(root/"store/tiles").string()+"\next=sh\nflat=yes\nrun=/usr/libexec/banana/run-store-app %ROM%\n[ports]\nfolder=ports\next=sh\nflat=yes\nrun=/usr/libexec/banana/run-port %ROM%\n[files]\nfolder=absent-files\next=app\n");
     banana::Library lib((root/"systems.conf").string(), (root/"roms").string(), (root/"banana").string(), (root/"assets").string());
+    lib.appsTile = false; // The frontend initializes it from settings before the first scan.
     lib.scan();
     assert(lib.systemCount() == 2);
     int apps=0, ports=0;

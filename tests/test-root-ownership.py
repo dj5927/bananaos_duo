@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-checker = root/'overlay/tools/duolite/check-root-ownership.py'
+checker = root/'build/source/tools/duolite/check-root-ownership.py'
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp); tree = tmp/'root'
     for name in ('bin/busybox', 'etc/init.d/rcS', 'usr/bin/banana-ui-session'):

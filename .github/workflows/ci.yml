@@ -28,6 +28,7 @@ jobs:
         run: |
           make host
           python3 ../tools/duolite/test-battery-art.py banana-ui assets/rnds
+          python3 ../tools/duolite/test-038-ui.py ./banana-ui
           make tests/plane-selection-test tests/scanout-test tests/splash-test
           make ALSA=0 CXXFLAGS=-O0 tests/settings-layout-test
           make ALSA=0 CXXFLAGS=-O0 tests/home-layout-test

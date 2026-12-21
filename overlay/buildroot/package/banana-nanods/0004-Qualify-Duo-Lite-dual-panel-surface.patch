@@ -1,0 +1,60 @@
+diff --git a/src/frontend/sdl/banana_menu.h b/src/frontend/sdl/banana_menu.h
+index ea1de4e..17ff2b1 100644
+--- a/src/frontend/sdl/banana_menu.h
++++ b/src/frontend/sdl/banana_menu.h
+@@ -519,7 +519,8 @@ inline void Menu::top(const Paint& p){
+     p.text(49,346,540,39,detail,soft,15);
+     const char* gpu=std::getenv("BANANA_DSCORE_GPU_ACTIVE");
+     const bool mali=gpu&&!std::strcmp(gpu,"mali"), fallback=gpu&&!std::strcmp(gpu,"fallback");
+-    auto route=std::string(mali?"Vulkan 3D (libMali)":fallback?"Software 3D (Vulkan fallback)":"Software 3D (Panfrost)");
++    auto route=std::string(std::getenv("BANANA_NANODS_DUOLITE_ROTATION")?"Software 3D / Adreno KMS":
++                         mali?"Vulkan 3D (libMali)":fallback?"Software 3D (Vulkan fallback)":"Software 3D (Panfrost)");
+     p.text(49,400,540,29,"DSCore / "+route+" / "+output_name,soft,16);
+
+     return;
+diff --git a/src/frontend/sdl/banana_settings.h b/src/frontend/sdl/banana_settings.h
+index 6c9e59a..bbe4318 100644
+--- a/src/frontend/sdl/banana_settings.h
++++ b/src/frontend/sdl/banana_settings.h
+@@ -81,6 +81,9 @@ struct SettingsBook {
+     static constexpr std::array<const char*,6> ids={"video","emu","audio","input","system","advanced"};
+     while(std::getline(f,line)){
+       auto a=fields(line,'\t'); if(a.size()!=7 || a[2].empty() || a[5]=="r") continue;
++      if (std::getenv("BANANA_NANODS_DUOLITE_ROTATION") &&
++          (a[2]=="video.gpu3d" || a[2]=="video.rga_scaling" || a[2]=="video.render_scale" ||
++           a[2]=="video.adaptive" || a[2]=="video.aa" || a[2]=="video.screen_composition")) continue;
+       auto at=std::find(ids.begin(),ids.end(),a[0]);
+       const auto i=at==ids.end()?ids.size()-1:static_cast<size_t>(at-ids.begin());
+       categories[i].rows.push_back({a[2],a[3],a[4],a[5],a[6],get(a[2],a[4])});
+diff --git a/src/frontend/sdl/main.cpp b/src/frontend/sdl/main.cpp
+index 0c08673..862accd 100644
+--- a/src/frontend/sdl/main.cpp
++++ b/src/frontend/sdl/main.cpp
+@@ -1008,6 +1008,13 @@ bool open_displays(const VideoSetup& vs, ds::sdl::Display& display, ds::sdl::Dis
+   display.set_gpu_present(vs.gpu_present, vs.gpu_mode);
+   display2.set_gpu_present(vs.gpu_present, vs.gpu_mode);
+   if (vs.dual_window) {
++    const char* duo_rotation = std::getenv("BANANA_NANODS_DUOLITE_ROTATION");
++    const int duo_top = duo_rotation && !std::strcmp(duo_rotation, "270") ? 270 : 0;
++    if (duo_rotation && !duo_top) {
++      std::fprintf(stderr, "Nano DS Duo Lite: invalid top panel rotation\n");
++      return false;
++    }
++    if (duo_top) display.set_rotation(duo_top);
+     display.set_sinks(ds::frontend::Sink::Count, vs.want_sink);
+     display2.set_sinks(ds::frontend::Sink::Count, vs.want_sink);
+     display.set_chunky(vs.chunky != 0, vs.chunky_cell);
+@@ -1020,6 +1027,13 @@ bool open_displays(const VideoSetup& vs, ds::sdl::Display& display, ds::sdl::Dis
+         !display2.open("RG DS Core (Bottom)", vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 1,
+                        vs.lower_display))
+       return false;
++    // The SDL renderer fallback silently ignores rotation: fail closed rather
++    // than launch one incorrectly oriented screen or two mixed output paths.
++    if (duo_top && (!display.scaling() || !display2.scaling() ||
++                    display.rotation() != duo_top || display2.rotation() != 0)) {
++      std::fprintf(stderr, "Nano DS Duo Lite: rotated dual-panel surface unavailable\n");
++      return false;
++    }
+     if (!sync_dual_modes(display, display2)) {
+       std::fprintf(stderr, "dual-window: mixed display modes\n");
+       return false;

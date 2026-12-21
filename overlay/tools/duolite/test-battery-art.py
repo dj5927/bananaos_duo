@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
   (root/'data/settings.conf').write_text('theme='+theme+'\nbattery=icon\n')
   for scale in (1,1.6,2):
    prefix=str(root/(theme+str(scale)+'-'))
-   subprocess.run([str(a.binary.resolve()),'--headless',prefix,'--size',f'{round(640*scale)}x{round(480*scale)}','--top-width',str(round(960*scale)),'--assets',str(a.assets.resolve()),'--systems',str(root/'systems.conf'),'--roms',str(root/'roms'),'--data',str(root/'data'),'--script','home 0; wait 2400; battery 0; shot empty; battery 100; shot full; battery 66; shot partial; battery 25; shot quarter'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+   subprocess.run([str(a.binary.resolve()),'--headless',prefix,'--size',f'{round(640*scale)}x{round(480*scale)}','--top-width',str(round(960*scale)),'--assets',str(a.assets.resolve()),'--systems',str(root/'systems.conf'),'--roms',str(root/'roms'),'--data',str(root/'data'),'--script','home 0; wait 2400; battery 0; wait 5100; shot empty; battery 100; shot full; battery 66; shot partial; battery 25; shot quarter'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
    box=(round(44*scale),round(25*scale),round(44*scale)+round(26*scale),round(25*scale)+round(14*scale))
    def crop(name):return Image.open(prefix+name+'-top.png').convert('RGB').crop(box)
    empty=crop('empty');full=crop('full');mask=ImageChops.difference(empty,full).convert('L')

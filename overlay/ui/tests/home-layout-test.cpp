@@ -3,6 +3,7 @@
 #include "soft.h"
 #include "../rnds/HomeGrid.h"
 #include <cassert>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -39,6 +40,7 @@ static void save(SoftBackend& be,const std::string& path) {
  }
 }
 int main(int argc,char**argv) {
+ if(setenv("BANANA_BOARD","duolite",1)!=0) return 1;
  rnds::setDecoder(decode);assert(rnds::setAccent("blue"));
  assert(argc==3);namespace fs=std::filesystem;fs::path out=argv[2];fs::create_directories(out);
  fs::path root=out/"fixture";fs::remove_all(root);fs::create_directories(root/"banana");
@@ -47,12 +49,14 @@ int main(int argc,char**argv) {
  for(int i=0;i<11;++i) conf+="[sys"+std::to_string(i)+"]\nname=System "+std::to_string(i)+"\nfolder=sys"+std::to_string(i)+"\next=gba\nalways=yes\nrun=test-game %ROM%\n";
  conf+="[ports]\nfolder=ports\next=sh\nflat=yes\nrun=test-port %ROM%\n";
  write(root/"roms/ports/Quake.sh","#!/bin/sh\n");write(root/"roms/ports/PortMaster.sh","#!/bin/sh\n");write(root/"systems.conf",conf);
- Library lib((root/"systems.conf").string(),(root/"roms").string(),(root/"banana").string(),argv[1]);lib.scan();
+ Library lib((root/"systems.conf").string(),(root/"roms").string(),(root/"banana").string(),argv[1]);lib.appsTile=false;lib.scan();
  assert(lib.homeRows()==1 && !lib.homePorts());assert(lib.systemCount()==15);
  // Store section deliberately precedes emulators in conf: default home still groups emulators first.
  bool app=false;for(int i=0;i<lib.systemCount();++i) {if(lib.system(i).app)app=true;else assert(!app);}
  lib.setHomePorts(true);assert(find(lib,"port:Quake.sh")>=0 && find(lib,"port:PortMaster.sh")==-1);
  int port=find(lib,"port:Quake.sh");lib.openLibrary(port);assert(lib.gameKey(0)=="ports/Quake.sh");lib.toggleGameFav(0);lib.recordPlay(0,8);lib.arrange();
+ assert(lib.gameKey(0)=="ports/Quake.sh"); // Keep the open alias bound to the real port after rebuilding collections.
+ lib.scan();assert(lib.gameKey(0)=="ports/Quake.sh");
  for(int i=0;i<lib.systemCount();++i)if(lib.shelf(i).favorites) {
   assert(lib.shelf(i).games.size()==1);assert(lib.system(lib.shelf(i).sysOf[0]).id=="ports");
  }
@@ -62,7 +66,7 @@ int main(int argc,char**argv) {
  int fav=find(lib,"favorites");assert(fav>=0);assert(lib.moveHome(fav,1));
  fav=find(lib,"favorites");assert(lib.system(lib.shelf(fav).sysOf[0]).id=="ports");
  lib.setHomeRows(9);assert(lib.homeRows()==4);lib.scan();assert(lib.system(0).id=="app:Reader.sh" && lib.homePorts() && lib.homeRows()==4);
- Library again((root/"systems.conf").string(),(root/"roms").string(),(root/"banana").string(),argv[1]);again.scan();assert(again.homeRows()==4 && again.homePorts());assert(again.system(0).id=="app:Reader.sh");
+ Library again((root/"systems.conf").string(),(root/"roms").string(),(root/"banana").string(),argv[1]);again.appsTile=false;again.scan();assert(again.homeRows()==4 && again.homePorts());assert(again.system(0).id=="app:Reader.sh");
  lib.setHomeRows(1);lib.testPower.percent=70;
  SoftBackend be(640,480,854);rnds::UI ui(&lib,&be,argv[1],1,"dark");ui.setHome(0);ui.update(1000);
  assert(ui.press(rnds::UI::X) && ui.editingHome());assert(lib.pendingLaunch()==-1);

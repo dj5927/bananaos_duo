@@ -22,6 +22,10 @@ test: prepare
 	python3 tests/test-touch.py
 	python3 tests/test-duolite-wifi-power-save.py
 	python3 tests/test-peel-duo-display.py
+	python3 build/source/tools/duolite/test-systems-registry.py
+	python3 -B build/source/tools/duolite/test-runtime-launchers.py
+	python3 -B build/source/system/tests/port-gpu-duolite-test.py
+	python3 -B build/source/system/tests/duolite-nanods-routing-test.py
 	bash build/source/ui/tests/update-apply.sh
 	python3 build/source/system/bananad/tests/test-duolite-hardware.py
 	python3 build/source/tools/duolite/test-clock.py

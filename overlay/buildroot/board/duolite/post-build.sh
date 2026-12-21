@@ -2,6 +2,9 @@
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 T=$1
+# The common RG DS overlay and old incremental outputs can contain board-specific disk utilities.
+# Suppress them before any generated Duo image is built; never operate on live /data.
+python3 "$HERE/../../../tools/duolite/prune-donor-storage.py" "$T"
 # UCM creates merged mixer controls here; the immutable root must point into RAM.
 mkdir -p "$T/var/lib"
 rm -rf "$T/var/lib/alsa"
@@ -9,7 +12,7 @@ ln -s /run/banana/alsa "$T/var/lib/alsa"
 # Remove the obsolete app-mutating helper from incremental builds too.
 rm -f "$T/usr/libexec/banana/portmaster-duolite-ui"
 mkdir -p "$T/etc/banana" "$T/data" "$T/boot" "$T/run" "$T/usr/share/banana/duolite"
-cp "$HERE/../../../VERSION" "$T/etc/banana/version"
+cp "$HERE/RELEASE" "$T/etc/banana/version"
 echo duolite > "$T/etc/banana/board"
 echo Alpha > "$T/etc/banana/stage"
 echo "Duo Lite $(cat "$HERE/BUILD")" > "$T/etc/banana/build"
@@ -25,7 +28,9 @@ rm -f "$T/usr/libexec/banana/run-slopetanium" "$T/usr/libexec/banana/slopetanium
 rmdir "$T/usr/share/slopetanium" "$T/usr/share/banana/apps/slopetanium" 2>/dev/null || :
 cp "$HERE/../../../tools/duolite/duolite-nearest.frag" "$T/usr/share/banana/duolite/"
 cp "$HERE/retroarch.cfg" "$T/usr/share/banana/duolite/retroarch.cfg"
-cat "$HERE/../../../system/rootfs/etc/banana/systems.conf" "$HERE/systems-extra.conf" > "$T/etc/banana/systems.conf"
+python3 "$HERE/../../../tools/duolite/merge-systems.py" \
+    --common "$HERE/../../../system/rootfs/etc/banana/systems.conf" \
+    --board "$HERE/systems-extra.conf" --target "$T"
 mkdir -p "$T/usr/share/libretro/autoconfig/sdl2"
 cp "$HERE/retroid-sdl2.cfg" "$T/usr/share/libretro/autoconfig/sdl2/retroid-duolite.cfg"
 if [ -f "$T/usr/bin/retroarch" ]; then
@@ -42,7 +47,7 @@ PY
     cp "$T/usr/libexec/banana/retroarch-duolite" "$T/usr/bin/retroarch"
 fi
 printf 'NAME="BananaOS"\nID=bananaos\nID_LIKE=buildroot\nVERSION="%s"\nHW_DEVICE="Retroid Pocket Duo Lite"\nPRETTY_NAME="BananaOS Duo Lite bring-up"\n' \
-    "$(cat "$HERE/../../../VERSION")" > "$T/usr/lib/os-release"
+    "$(cat "$HERE/RELEASE")" > "$T/usr/lib/os-release"
 ln -sfn ../usr/lib/os-release "$T/etc/os-release"
 ln -sfn data/roms "$T/roms"
 

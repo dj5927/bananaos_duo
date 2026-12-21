@@ -1,7 +1,7 @@
 {
   "BananaLinux": {
-    "url": "https://github.com/JorreFog/BananaLinux.git",
-    "commit": "54123092f4cb8195d01b82ad12c880d35de059d0"
+    "url": "https://github.com/dj5927/BananaLinux.git",
+    "commit": "760dc2ac87b16a6bfc1c7bbf57b1f8f165b02a32"
   },
   "Buildroot": {
     "url": "https://github.com/buildroot/buildroot.git",

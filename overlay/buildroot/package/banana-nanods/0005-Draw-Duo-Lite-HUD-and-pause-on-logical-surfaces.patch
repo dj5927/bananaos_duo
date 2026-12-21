@@ -1,0 +1,81 @@
+diff --git a/src/frontend/sdl/display.cpp b/src/frontend/sdl/display.cpp
+index f46867c..84eae05 100644
+--- a/src/frontend/sdl/display.cpp
++++ b/src/frontend/sdl/display.cpp
+@@ -343,7 +343,9 @@ bool Display::open_surface(int rot) {
+ bool Display::open_surface_scaling(int rot) {
+   scaled_ = true;
+   rot_ = rot;
+-  if (!SDL_GetWindowSurface(win_)) {
++  const auto* surface = SDL_GetWindowSurface(win_);
++  if (!surface || (std::getenv("BANANA_NANODS_DUOLITE_ROTATION") &&
++                   surface->format->BytesPerPixel != sizeof(u32))) {
+     std::fprintf(stderr, "window surface unavailable (%s)\n", SDL_GetError());
+     scaled_ = false;
+     rot_ = 0;
+@@ -1320,7 +1322,8 @@ bool Display::out_size(int& w, int& h) const {
+     return w > 0 && h > 0;
+   }
+   SDL_Surface* s = SDL_GetWindowSurface(win_);
+-  if (!s) return false;
++  if (!s || (std::getenv("BANANA_NANODS_DUOLITE_ROTATION") &&
++             s->format->BytesPerPixel != sizeof(u32))) return false;
+   w = s->w;
+   h = s->h;
+   if (rotated()) std::swap(w, h);
+@@ -1849,6 +1852,11 @@ void Display::present() {
+     draw(fb);
+     return;
+   }
++  // This tier plots directly onto the logical, pre-rotation frame. The RG DS
++  // renderer/direct-scanout overlay is separately handled on its own path.
++  if (sink_ == Sink::Surface && frame_px_ && std::getenv("BANANA_NANODS_DUOLITE_ROTATION") &&
++      banana::overlay.draw_pixels(frame_px_,frame_w_,frame_h_,frame_pitch_,display_index_))
++    margins_dirty_ = true; // next game frame repaints the view, and clears any OSD left in the margins
+   // Remember what was drawn to this buffer, so its next use clears it back out.
+   const int idx = rot_ ? 0 : out_frame_ && out_ ? out_->current() : 0;
+   if (idx >= 0 && idx < kMaxBufs) canvas_prev_[idx] = canvas_drawn_;
+@@ -1867,6 +1875,15 @@ void Display::present() {
+   SDL_UpdateWindowSurface(win_);
+ }
+
++// The Banana pause menu paints an opaque panel-sized background on each
++// surface; no guest frame or snapshot is needed while the game is held.
++bool Display::present_banana_surface_menu() {
++  Display::Target unused[SCREENS];
++  if (sink_ != Sink::Surface || !begin_frame(unused)) return false;
++  present();
++  return true;
++}
++
+ void Display::end_frame() {
+   sync();
+   finish_views();
+diff --git a/src/frontend/sdl/display.h b/src/frontend/sdl/display.h
+index 6cab4d5..712c5e4 100644
+--- a/src/frontend/sdl/display.h
++++ b/src/frontend/sdl/display.h
+@@ -269,6 +269,7 @@ public:
+   // present() puts it on screen. finish_views() is idempotent.
+   void finish_views();
+   void present();
++  bool present_banana_surface_menu();
+   // After a present with no frame following (the pause menu): make sure the
+   // scanout tier has put it on its way. See ScanoutOut::flush.
+   void flush() {
+diff --git a/src/frontend/sdl/main.cpp b/src/frontend/sdl/main.cpp
+index 862accd..e04da9c 100644
+--- a/src/frontend/sdl/main.cpp
++++ b/src/frontend/sdl/main.cpp
+@@ -2968,6 +2968,11 @@ sdl_ready:
+     std::fputs("DSCore present: RGA lost; both panels switched to CPU scanlines\n",stderr);
+   };
+   const auto present_held = [&] {
++    if (dual_window && std::getenv("BANANA_NANODS_DUOLITE_ROTATION") && banana::overlay.open()) {
++      const bool upper = display.present_banana_surface_menu();
++      const bool lower = display2.present_banana_surface_menu();
++      return upper && lower;
++    }
+     check_rga();
+     if (!held.src[0] || display.disp()) return false;
+     const u32* px[2] = {held.px[0].data(), held.px[1].data()};

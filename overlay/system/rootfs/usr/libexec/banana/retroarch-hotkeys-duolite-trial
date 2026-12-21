@@ -1,5 +1,5 @@
 #!/bin/sh
-# Source-only, opt-in .38 hotkey trial for the .65 PCSX-ReARMed route.
+# Common .38 hotkeys for the qualified .65 PCSX-ReARMed runtime on Duo Lite.
 # No config edits: this helper emits two temporary append-config lines at most.
 duo_ra_trial_hash() {
     [ -f "$2" ] && [ ! -L "$2" ] || return 1
@@ -44,7 +44,7 @@ duo_ra_trial_has_stock_pad() {
 duo_ra_trial_no_config_conflict() {
     cfg_home="$1/data/home/.config/retroarch"
     cfg_legacy="$1/data/home/.retroarch.cfg"
-    [ ! -L "$cfg_home" ] && [ ! -L "$cfg_home/config" ] || return 1
+    [ ! -L "$cfg_home" ] && [ ! -L "$cfg_home/config" ] && [ ! -L "$cfg_home/config/remaps" ] || return 1
     for personal in "$cfg_home/retroarch.cfg" "$cfg_legacy"; do
         [ ! -L "$personal" ] || return 1
         [ -e "$personal" ] || continue
@@ -64,6 +64,13 @@ duo_ra_trial_no_config_conflict() {
     for personal in "$core_cfg"/*.cfg "$core_cfg"/.*.cfg; do
         [ ! -e "$personal" ] && [ ! -L "$personal" ] || return 1
     done
+    for rdir in "$cfg_home/config/remaps/PCSX-ReARMed" "$cfg_home/remaps/PCSX-ReARMed"; do
+        [ ! -L "$rdir" ] && [ ! -L "${rdir%/*}" ] || return 1
+        for personal in "$rdir"/*.rmp "$rdir"/.*.rmp; do
+            [ ! -e "$personal" ] && [ ! -L "$personal" ] || return 1
+        done
+    done
+    return 0
 }
 
 duolite_ra_hotkeys_trial() (
@@ -73,7 +80,9 @@ duolite_ra_hotkeys_trial() (
     [ "$system" = psx ] && [ "$core" = /usr/lib/libretro/pcsx_rearmed_libretro.so ] || exit 0
     card="$root/data/banana/settings.conf"
     defaults="$root/etc/banana/settings.conf"
-    [ "$(duo_ra_trial_settings "$card" ra_hotkeys_038_trial.psx)" = on ] || exit 0
+    mode=$(duo_ra_trial_settings "$card" ra_hotkeys_038_trial.psx)
+    [ -n "$mode" ] || mode=$(duo_ra_trial_settings "$defaults" ra_hotkeys_038_trial.psx)
+    case "$mode" in ''|on) ;; *) exit 0 ;; esac
     reason() {
         printf 'Duo RetroArch .38 trial: unchanged (%s)\n' "$1" >&2
         exit 0

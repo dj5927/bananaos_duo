@@ -113,8 +113,12 @@ for removed in [b'/usr/libexec/banana/run-slopetanium', b'/usr/libexec/banana/sl
     assert removed not in root_listing, removed
 assert b'rocknixds-store-ui' not in command('unsquashfs', '-l', squash)
 assert cat('etc/banana/release') == (source/'buildroot/board/duolite/RELEASE').read_bytes()
-assert b'Microphone test' in cat('usr/bin/banana-ui')
-assert b'Game vibration for emulators and compatible ports.' in cat('usr/bin/banana-ui')
+ui_payload = cat('usr/bin/banana-ui')
+assert b'Microphone test' in ui_payload
+# The label is present in stub builds too. Require the imported ALSA capture
+# and playback symbols from the packed binary, not merely a visible entry.
+assert b'snd_pcm_readi\0' in ui_payload and b'snd_pcm_writei\0' in ui_payload
+assert b'Game vibration for emulators and compatible ports.' in ui_payload
 for rel in ['usr/libexec/banana/duolite-audio', 'usr/libexec/banana/volume-duolite']:
     assert cat(rel) == (source/'system/rootfs'/rel).read_bytes(), rel
 for name in ['RetroidPocketDuoLite.conf', 'HiFi-RetroidPocketDuoLite.conf']:

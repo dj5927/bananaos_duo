@@ -32,11 +32,20 @@ If a source archive exceeds the release asset limit, it is split into numbered `
 
 The **Checks** workflow runs on main pushes and pull requests: source reconstruction, real updater tests against file-backed slots, the upstream A/B regression tests, hardware-policy tests, launcher compilation and panel tests.
 
-The **Firmware** workflow runs nightly at **00:00 UTC / 03:00 Moscow**, or through **Run workflow**. Pushing commits or version tags does not start a full firmware build. Quick **Checks** still run on main pushes and pull requests.
+The migration branch's **Firmware** workflow is artifact-only. It runs
+when the named integration branch is pushed, nightly on the default branch
+if merged, or via **Run workflow** on a branch. It cannot publish tags or
+write release assets. The build, image checks, tests, source collection and
+checksums are retained together as the `duolite-firmware` Actions artifact
+for seven days. Branch artifacts are for development verification only; they
+do not change the handheld's public release feed. Any later trial publication
+must use the exact independently checked artifact after real-device
+acceptance, never a fresh tag build substituted after testing.
 
-Nightly builds use `main` and retain the complete image, update package, checksums and corresponding sources as the `duolite-firmware` Actions artifact for one day. These are test builds: they do not change the handheld's public release feed. Local builds may be installed on a development handheld; the nightly image can be tested independently on another card.
-
-After validating a version, manually run **Firmware** with its matching `v*` tag selected to publish the release. The tag must match `VERSION` and the board's `RELEASE`. That run performs the same build, image checks, tests, source collection and checksum verification, uploads assets to a draft, and only then publishes the complete release. Alpha tags produce prereleases. Existing releases retain their verified assets; a rebuild never replaces them.
+The shared donor is the project's RG DS v0.8.0.38 commit
+`760dc2ac87b16a6bfc1c7bbf57b1f8f165b02a32`, not upstream main. The
+Duo release and updater read `buildroot/board/duolite/RELEASE`; the raw
+donor's top-level `VERSION` is retained as shared source metadata.
 
 Source packaging collects the pinned GCC runtime and glibc sources from Bootlin, alongside its SDK configuration and the Buildroot license manifests.
 

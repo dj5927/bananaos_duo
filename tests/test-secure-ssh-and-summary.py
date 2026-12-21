@@ -6,9 +6,9 @@ import subprocess
 import tempfile
 
 PROJECT = Path(__file__).resolve().parents[1]
-OVERLAY = PROJECT / 'overlay'
-BOARD = OVERLAY / 'buildroot/board/duolite/rootfs'
-SSH = OVERLAY / 'system/rootfs/usr/libexec/banana/ssh'
+SOURCE = PROJECT / 'build/source'
+BOARD = SOURCE / 'buildroot/board/duolite/rootfs'
+SSH = SOURCE / 'system/rootfs/usr/libexec/banana/ssh'
 SUMMARY = BOARD / 'usr/libexec/banana/duolite-support-summary'
 
 with tempfile.TemporaryDirectory(prefix='duo-ssh-test-') as td:

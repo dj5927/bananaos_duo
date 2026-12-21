@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
-pkg = root / 'overlay/buildroot/package/peel-duo-display-test'
+pkg = root / 'build/source/buildroot/package/peel-duo-display-test'
 files = pkg / 'files'
 sources = root / 'build/source'
 test = 'BR2_PACKAGE_PEEL_DUO_DISPLAY_TEST'

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / 'overlay/buildroot/board/duolite/rootfs/usr/libexec/banana/duolite-touchscreen'
+HELPER = ROOT / 'build/source/buildroot/board/duolite/rootfs/usr/libexec/banana/duolite-touchscreen'
 loader = importlib.machinery.SourceFileLoader('touchscreen', str(HELPER))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 touchscreen = importlib.util.module_from_spec(spec)

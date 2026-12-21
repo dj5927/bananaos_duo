@@ -12,7 +12,8 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-HELPER = ROOT / 'overlay/system/rootfs/usr/libexec/banana/portmaster-bootstrap'
+SOURCE = ROOT / 'build/source'
+HELPER = SOURCE / 'system/rootfs/usr/libexec/banana/portmaster-bootstrap'
 loader = importlib.machinery.SourceFileLoader('pm_bootstrap', str(HELPER))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 pm = importlib.util.module_from_spec(spec)
@@ -113,18 +114,22 @@ class PortMaster(unittest.TestCase):
         self.assertFalse(self.ports.exists())
 
     def test_firmware_entry_path_and_no_slopetanium_side_effect(self):
-        boot = (ROOT/'overlay/buildroot/board/duolite/rootfs/etc/init.d/rcS').read_text()
+        boot = (SOURCE/'buildroot/board/duolite/rootfs/etc/init.d/rcS').read_text()
         self.assertLess(boot.index('/usr/libexec/banana/data-layout'), boot.index('/usr/libexec/banana/portmaster-bootstrap'))
         self.assertIn('/usr/libexec/banana/portmaster-bootstrap --register', boot)
         self.assertNotIn('slopetanium', boot.lower())
-        self.assertNotIn('BR2_PACKAGE_SLOPETANIUM', (ROOT/'overlay/buildroot/configs/banana_duolite_defconfig').read_text())
-        self.assertIn('P/PortMaster.sh', (ROOT/'patches/0001-duo-lite.patch').read_text())
-        self.assertIn('appTile', (ROOT/'patches/0004-home-apps.patch').read_text())
-        if (ROOT/'build/source/system/rootfs/etc/banana/systems.conf').exists():
-            systems = (ROOT/'build/source/system/rootfs/etc/banana/systems.conf').read_text()
-            for entry in ('[ports]', '[storeapps]'):
-                self.assertIn(entry, systems)
-            self.assertNotIn('[slopetanium]', systems)
+        self.assertNotIn('BR2_PACKAGE_SLOPETANIUM', (SOURCE/'buildroot/configs/banana_duolite_defconfig').read_text())
+        launcher = (SOURCE/'system/rootfs/usr/libexec/banana/run-port').read_text()
+        self.assertIn('P/PortMaster.sh', launcher)
+        self.assertIn('port-supervisor.py', launcher)
+        self.assertIn('portmaster-bootstrap --launch', pm.SHORTCUT)
+        library = (SOURCE/'ui/src/library.cpp').read_text()
+        self.assertIn('appTile', library)
+        self.assertIn('PortMaster.sh', library)
+        systems = (SOURCE/'system/rootfs/etc/banana/systems.conf').read_text()
+        for entry in ('[ports]', '[storeapps]'):
+            self.assertIn(entry, systems)
+        self.assertNotIn('[slopetanium]', systems)
 
 
 if __name__ == '__main__':

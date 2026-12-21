@@ -2,8 +2,11 @@
 # OS-owned native display and stdin-command setup. User configuration is read,
 # never rewritten; saves/core options remain on the data partition.
 set -eu
-CORE=$1
-ROM=$2
+MENU=0
+case "$1" in
+    --menu) MENU=1; CORE=; ROM= ;;
+    *) CORE=$1; ROM=$2 ;;
+esac
 mkdir -p /run/banana /data/saves /data/states /data/screenshots
 FIFO=/run/banana/retroarch.cmd
 CFG=/run/banana/retroarch-native.cfg
@@ -19,22 +22,29 @@ fi
 exec 3<>"$FIFO"
 if [ -n "${BANANA_RA_OUT:-}" ] && [ -p "$BANANA_RA_OUT" ]; then exec 4>"$BANANA_RA_OUT"; else exec 4>&1; fi
 printf 'stdin_cmd_enable = "true"\n' > "$CFG"
-PROFILE="/usr/share/banana/duolite/cores/${CORE##*/}.cfg"
-[ ! -f "$PROFILE" ] || cat "$PROFILE" >> "$CFG"
-. /usr/libexec/banana/retroarch-controls-duolite
-duolite_ra_controls "$CFG" /run/banana/ra-buttons "${BANANA_SYSTEM:-}" \
-    /data/banana/settings.conf /etc/banana/settings.conf
-# A source-only .38 trial, disabled unless deliberately set on this card.
-if [ -r /usr/libexec/banana/retroarch-hotkeys-duolite-trial ]; then
-    . /usr/libexec/banana/retroarch-hotkeys-duolite-trial
-    duolite_ra_hotkeys_trial "$CORE" "${BANANA_SYSTEM:-}" >> "$CFG" || :
-fi
-if [ -f /run/banana/resume-once ] && [ "$(cat /run/banana/resume-once)" = "${BANANA_ROM:-$ROM}" ]; then
-    printf 'savestate_auto_load = "true"\nstate_slot = "-1"\n' >> "$CFG"
-    rm -f /run/banana/resume-once
+if [ "$MENU" = 0 ]; then
+    PROFILE="/usr/share/banana/duolite/cores/${CORE##*/}.cfg"
+    [ ! -f "$PROFILE" ] || cat "$PROFILE" >> "$CFG"
+    . /usr/libexec/banana/retroarch-controls-duolite
+    duolite_ra_controls "$CFG" /run/banana/ra-buttons "${BANANA_SYSTEM:-}" \
+        /data/banana/settings.conf /etc/banana/settings.conf
+    # Qualify the stock control chain without replacing any user remap.
+    if [ -r /usr/libexec/banana/retroarch-hotkeys-duolite-trial ]; then
+        . /usr/libexec/banana/retroarch-hotkeys-duolite-trial
+        duolite_ra_hotkeys_trial "$CORE" "${BANANA_SYSTEM:-}" >> "$CFG" || :
+    fi
+    if [ -f /run/banana/resume-once ] && [ "$(cat /run/banana/resume-once)" = "${BANANA_ROM:-$ROM}" ]; then
+        printf 'savestate_auto_load = "true"\nstate_slot = "-1"\n' >> "$CFG"
+        rm -f /run/banana/resume-once
+    fi
 fi
 export BANANA_RA_APPEND_CONFIG=$CFG
-retroarch --verbose --log-file /run/banana/retroarch.log -L "$CORE" "$ROM" < "$FIFO" >&4 &
+if [ "$MENU" = 1 ]; then
+    set -- --menu
+else
+    set -- -L "$CORE" "$ROM"
+fi
+retroarch --verbose --log-file /run/banana/retroarch.log "$@" < "$FIFO" >&4 &
 P=$!
 trap 'kill -TERM "$P" 2>/dev/null || :' TERM INT HUP
 set +e

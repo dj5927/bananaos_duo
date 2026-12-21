@@ -3,6 +3,8 @@ on:
   schedule:
     - cron: '0 0 * * *'  # 03:00 Europe/Moscow
   workflow_dispatch:
+  push:
+    branches: [dev/duolite-rgds038-integration]
 permissions:
   contents: read
 concurrency:
@@ -15,21 +17,16 @@ jobs:
       contents: read
   build:
     needs: checks
+    if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Check release version
-        env:
-          TAG: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
+      - name: Check candidate version
         run: |
-          if [ "$REF_TYPE" = tag ]; then test "$TAG" = "v$(cat VERSION)"; fi
           test "$(cat VERSION)" = "$(cat overlay/buildroot/board/duolite/RELEASE)"
       - name: Free runner space
         run: |
@@ -48,31 +45,14 @@ jobs:
         env:
           JOBS: '4'
         run: make release
-      - name: Upload nightly or manual-build artifacts
-        if: github.ref_type != 'tag'
+      - name: Verify complete staged artifact hashes
+        working-directory: dist
+        run: sha256sum --strict -c SHA256SUMS-duolite.txt
+      - name: Upload QA-only branch artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: duolite-firmware
           compression-level: 0
-          retention-days: 1
+          retention-days: 7
           path: dist/*
           if-no-files-found: error
-      - name: Publish all assets together
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-          COMMIT: ${{ github.sha }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo 'Release already exists; preserving its verified assets.'
-            exit 0
-          fi
-          cd dist
-          sha256sum -c SHA256SUMS-duolite.txt
-          printf 'BananaOS Duo Lite %s. Native Buildroot firmware for the Retroid Pocket Duo Lite.\n\nDownload the .img.gz for a fresh SD card, or install the .update.tar through Settings > System > Updates. Updates write and verify the inactive root slot, then change the OpenABL boot entry. The running slot remains available for recovery.\n\nSee the repository README and docs/STATUS.md for current limitations. Corresponding sources and license manifests are included in the source archive.\n' "$TAG" > "$RUNNER_TEMP/notes.txt"
-          set -- "$TAG" ./* --title "BananaOS Duo Lite $TAG" --target "$COMMIT" --notes-file "$RUNNER_TEMP/notes.txt" --draft
-          case "$TAG" in *-alpha.*) set -- "$@" --prerelease ;; esac
-          gh release create "$@"
-          gh release edit "$TAG" --draft=false
