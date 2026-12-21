@@ -6,6 +6,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "shared_format.h"
+#include "active_panels.h"
 
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -339,6 +340,14 @@ int main(int argc, char **argv)
         return failure("not-msm-fd-pair");
 
     drmModeRes *resources = drmModeGetResources(fd);
+    static const struct duo_panel_ops ops = {
+        drmModeGetConnectorCurrent, drmModeGetEncoder, drmModeGetCrtc,
+        drmModeFreeConnector, drmModeFreeEncoder, drmModeFreeCrtc
+    };
+    if (!duo_active_panels(fd, resources, args[3], args[5], &ops)) {
+        if (resources) drmModeFreeResources(resources);
+        return failure("borrowed-crtcs-do-not-match-active-duo-panels");
+    }
     struct duo_formats a, b, common, validated = {0};
     const int have = read_plane(fd, args[2], args[3], resources, &a) &&
               read_plane(fd, args[4], args[5], resources, &b) &&

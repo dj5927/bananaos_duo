@@ -85,3 +85,14 @@ Use `python3 audit_cutover.py legacy /path/to/frozen/rootfs.squashfs` to
 audit the current edition and `candidate` for the **future** final layout.
 Those checks inspect a local image only; a PASS is package evidence, never
 hardware acceptance or deployment authorization.
+
+### Active route qualification (source-only)
+
+Before format negotiation, the borrowed KMS descriptor must report a connected, active
+DSI-1 on the caller's top CRTC (1080x1920 physical) and DP-1 on its bottom CRTC
+(1280x960). Connector IDs are enumerated; encoder masks use the resource table
+index, not the numeric CRTC ID. A possible route or matching sysfs mode alone is
+not proof of the active assignment. Disconnected, swapped, blanked and ambiguous
+routes fail closed. The check uses current connector state without forced probing,
+modesetting, leasing, or DRM-master changes. This diagnostic snapshot does not
+reserve the route or prove real import, scanout, frame pacing or VMU rendering.
