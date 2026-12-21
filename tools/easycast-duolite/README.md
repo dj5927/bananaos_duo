@@ -109,3 +109,30 @@ single DMA FD ownership were tested with mocked OS/graphics operations.
 The helper is not yet authorized for physical testing. Next, an owner can
 authorize a ROM-free, no-KMS render-node-only allocation/import and export
 one completion fence, before considering an actual paired presentation.
+
+## Fourth stage: private off-screen producer SYNC_FD ownership
+
+`queue_sync.c` is a private helper for a later authorized render-node-only
+test. It accepts an already qualified device, externally synchronized queue,
+and an optional pre-recorded command buffer. It records no commands itself
+and uses no DRM/KMS. It submits the semaphore signal before requesting a
+binary SYNC_FD export and tracks a separate completion fence; the caller may
+receive one usable FD once. A Vulkan `-1` export is valid already-signaled
+state but does not qualify as proof of a transferable FD. Pending work is
+never destroyed, and any queue/device error quarantines resources. Only the
+future owner may tear down the whole device after quarantine. No such owner
+or graphics CLI is wired in.
+
+The off-screen test script exercises this helper using only linker mocks
+(including queue submit, Vulkan objects, and FD calls). A 0.3.3 integration
+must substitute the Linux `EASYCAST_DRM_PRESENT` branch in
+`source/core/rend/vulkan/vulkan_context.cpp`: the current
+`EasycastDrmPresenter` is constructed at SDL surface creation, supplies the
+three-image swapchain-equivalent array, provides ownership barriers around
+each command buffer, and performs a blocking render-fence wait before legacy
+presentation. Do not reuse that constructor or legacy present path on Duo.
+The new helper alone does not implement composition, VMU, pacing, hotkeys,
+or any supported emulator route.
+
+References: [Vulkan SYNC_FD export](https://docs.vulkan.org/refpages/latest/refpages/source/VkSemaphoreGetFdInfoKHR.html)
+and [Linux DMA-BUF](https://docs.kernel.org/driver-api/dma-buf.html).
