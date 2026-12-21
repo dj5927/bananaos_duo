@@ -1,0 +1,143 @@
+--- a/Common/GPU/Vulkan/EasypspDrm.h
++++ b/Common/GPU/Vulkan/EasypspDrm.h
+@@ -277,12 +277,16 @@
+ }  // namespace easypsp_drm
+ 
+ // ---- public API (EasypspDrmApi.h) ----
++#include "Common/GPU/Vulkan/EasypspDuoLiteProfile.h"
++
+ bool EasypspDrm_Wanted() {
++    if (!easypsp_duolite::MayOpenLegacyDrm()) return false;
+ 	const char *e = getenv("EASYPSP_DRM");
+ 	return e && !strcmp(e, "1");
+ }
+ 
+ bool EasypspDrm_Open(int screen) {
++    if (!easypsp_duolite::MayOpenLegacyDrm()) return false;
+ 	using namespace easypsp_drm;
+ 	if (S.enabled) return true;
+ 	S.screen = screen == 1 ? 1 : 0;
+--- a/SDL/EasypspDuo.h
++++ b/SDL/EasypspDuo.h
+@@ -4,4 +4,7 @@
+ void EasypspDuo_InitKeyboard();
+ void EasypspDuo_Tick();
+ void EasypspDuo_Shutdown();
++#if defined(BANANA_EASYPSP_DUOLITE_EXPERIMENTAL)
++int EasypspDuoLite_LowerPanelProof();
++#endif
+ 
+--- a/SDL/SDLMain.cpp
++++ b/SDL/SDLMain.cpp
+@@ -2150,6 +2150,17 @@
+ #endif
+ 
+ int main(int argc, char *argv[]) {
++#if defined(BANANA_EASYPSP_DUOLITE_EXPERIMENTAL)
++    // Early CPU-only proof: no ROM, desktop video, DRM, input, or config.
++    if (argc==2 && !strcmp(argv[1], "--duolite-lower-panel-proof"))
++        return EasypspDuoLite_LowerPanelProof();
++    if (argc==2 && !strcmp(argv[1], "--version")) {
++        printf("%s (Duo Lite synthetic QA only)\n", PPSSPP_GIT_VERSION);
++        return 0;
++    }
++    fputs("Duo Lite synthetic QA only; normal game and hardware startup disabled.\n", stderr);
++    return 64;
++#endif
+ 	TimeInit();
+ #ifdef BANANA_EASYPSP
+ 	if (argc == 3 && !strcmp(argv[1], "--banana-install-firmware"))
+--- a/SDL/EasypspDuo.cpp
++++ b/SDL/EasypspDuo.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "EasypspDuo.h"
++#include "Common/GPU/Vulkan/EasypspDuoLiteProfile.h"
+ #include "Common/UI/EasypspKeyboard.h"
+ #include "Common/UI/PopupScreens.h"
+ #include "Common/UI/ScreenManager.h"
+@@ -317,6 +318,50 @@
+ 
+ extern ScreenManager *g_screenManager;
+ #include "EasypspKeyboardOutput.h"
++
++#if defined(BANANA_EASYPSP_DUOLITE_EXPERIMENTAL)
++int EasypspDuoLite_LowerPanelProof() {
++    using namespace easypsp_duolite;
++    static_assert(!MayOpenLegacyDrm());
++    constexpr auto upper=Profiles(Panel::Upper), lower=Profiles(Panel::Lower);
++    static_assert(upper.rotation==270 && upper.logicalW==1920 && upper.logicalH==1080);
++    static_assert(lower.rotation==0 && lower.logicalW==1280 && lower.logicalH==960);
++    // The existing lower-panel Canvas consumes XRGB8888; this is separate
++    // from the upper Vulkan primary plane's ABGR8888 import witness.
++    constexpr int pitch=lower.logicalW*4+64;
++    const size_t bytes=static_cast<size_t>(pitch)*lower.logicalH;
++    std::vector<uint32_t> storage(bytes/4,0xd7d7d7d7);
++    if (!ValidLowerBuffer(storage.data(),lower.logicalW,lower.logicalH,pitch,bytes) ||
++        ValidLowerBuffer(storage.data(),lower.logicalW,lower.logicalH,pitch,bytes-1) ||
++        ValidLowerBuffer(storage.data(),640,480,pitch,bytes))
++        return 4;
++    SDL_Surface *surface=SDL_CreateSurfaceFrom(lower.logicalW,lower.logicalH,SDL_PIXELFORMAT_XRGB8888,storage.data(),pitch);
++    if (!surface) return 5;
++    Canvas paint(surface);
++    paint.Rect(0,0,640,480,background);
++    paint.Rect(12,12,24,18,red);
++    paint.Rect(604,12,24,18,green);
++    paint.Rect(12,450,24,18,accent);
++    paint.Rect(604,450,24,18,gold);
++    paint.Rounded(160,120,320,240,14,card);
++    paint.Line(180,240,460,240,bright,2);
++    auto correct=[&](int x,int y,const auto &c) {
++        uint8_t r,g,b,a;
++        return SDL_ReadSurfacePixel(surface,x,y,&r,&g,&b,&a) && r==c.r && g==c.g && b==c.b;
++    };
++    bool ok=correct(24,24,red) && correct(1208,24,green) &&
++        correct(24,900,accent) && correct(1208,900,gold) &&
++        correct(400,480,bright) && correct(0,0,background);
++    SDL_DestroySurface(surface);
++    for (int y=0;y<lower.logicalH && ok;++y)
++        for (int x=lower.logicalW;x<pitch/4;++x)
++            if (storage[static_cast<size_t>(y)*pitch/4+x]!=0xd7d7d7d7) {ok=false;break;}
++    if (!ok) return 6;
++    printf("PASS actual EasyPSP lower Canvas | %s %dx%d | guarded-upper %s %dx%d/%d | no real DRM\n",
++        lower.connector,lower.logicalW,lower.logicalH,upper.connector,upper.physicalW,upper.physicalH,upper.rotation);
++    return 0;
++}
++#endif
+ 
+ void EasypspDuo_Tick() {
+ 	if (!EasypspDrm_Wanted() || std::getenv("BANANA_DRM_LEASE_FD")) return;
+--- /dev/null
++++ b/Common/GPU/Vulkan/EasypspDuoLiteProfile.h
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <cstddef>
++#include <cstdint>
++
++namespace easypsp_duolite {
++enum class Panel { Upper, Lower };
++struct PanelSpec {
++    const char *connector;
++    int physicalW, physicalH, logicalW, logicalH, rotation;
++};
++constexpr PanelSpec Profiles(Panel p) {
++    return p == Panel::Upper ? PanelSpec{"DSI-1",1080,1920,1920,1080,270}
++                             : PanelSpec{"DP-1",1280,960,1280,960,0};
++}
++constexpr bool ValidLowerBuffer(const void *pixels, int w, int h, int pitch, size_t bytes) {
++    const auto mode=Profiles(Panel::Lower);
++    return pixels && w==mode.logicalW && h==mode.logicalH && pitch>=w*4 &&
++        pitch<=w*4+4096 && !(pitch&3) && bytes>=static_cast<size_t>(pitch)*h;
++}
++// This build is for a synthetic main/auxiliary test only. Never escalate to
++// legacy RGDS master, lease, touch-bus, or real scanout even if env flags ask.
++constexpr bool MayOpenLegacyDrm() {
++#if defined(BANANA_EASYPSP_DUOLITE_EXPERIMENTAL)
++    return false;
++#else
++    return true;
++#endif
++}
++}
