@@ -1,6 +1,6 @@
 # 듀오 라이트 귀가 후 테스트 순서
 
-대상은 Retroid Pocket Duo Lite입니다. **아래에서 바로 테스트할 수 있는 것은 기존 alpha.65의 기능입니다.** Peel 0.2.11, EasyPSP, EasyCast, 홈 스크롤 최적화의 새 설치 파일은 아직 없습니다.
+대상은 Retroid Pocket Duo Lite입니다. **아래에서 바로 테스트할 수 있는 것은 기존 alpha.65의 기능입니다.** RG DS식 `_폴더`, 실제 Peel 게임 구동, EasyPSP, EasyCast, 홈 스크롤 최적화는 이 OTA에 없습니다. 새 개발판과 혼동하지 마세요.
 
 ## 1. 지금 바로 테스트: alpha.65
 
@@ -20,5 +20,8 @@
 | EasyPSP | ARM64 진단 빌드와 소프트웨어 Vulkan 픽셀 검증 | Adreno 실기 출력 및 게임 실행 미확인. 기존 PSP는 유지합니다. |
 | EasyCast | 듀오의 화면 연결 경로 검증 | 실제 상단 게임 화면·하단 VMU·종료 복귀는 아직 확인 중. 기존 Dreamcast 실행기는 유지합니다. |
 | [홈 스크롤](https://github.com/dj5927/bananaos_duo/commit/a72c219c72e51b7265dbe4b2e0a11f680f0b97f5) · [시간 측정](https://github.com/dj5927/bananaos_duo/commit/ffc82bca090764c6963d84c04168ec8ab64f7bcd) | 바뀐 영역만 복사한 화면이 기존과 픽셀 단위로 일치 | 개발 소스만. 실기 성능 수치와 OTA는 아직 없습니다. |
+
+| [우리 RG DS 0.8.0.38 기반 이식](https://github.com/dj5927/bananaos_duo/commit/fd9d4e6938965c0fcaa3c8c5aedd153f5b5ce1d2) | X 기본설정, 빈 3DS 숨김, PS1 핫키 소스. [기존 듀오 라이브러리로 음성·UI 가상 검증](https://github.com/dj5927/bananaos_duo/commit/94f1d180a5b9e765369ddb76d0df329d420f9468) | 개발 검증판, 설치용 OTA 없음. |
+| RG DS식 `_폴더` | `_액션` → ‘액션’ 폴더, 같은 이름 PNG를 아이콘으로 사용. 일반 폴더와 하이픈 접두사는 기존 방식 유지. | 이식 작업 중. alpha.65에는 포함되지 않음. |
 
 다음 설치판이 나오면 이 문서의 현재 단계와 설치 가능한 새 시험판을 구분해서 안내합니다.
