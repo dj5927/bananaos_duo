@@ -1,0 +1,53 @@
+# EasyCast native qualification for Retroid Pocket Duo Lite
+
+Development-only preflight and layout reference. This does not run EasyCast,
+take DRM ownership, install anything, enter OTA, or change the stock Flycast
+route. It does not read or ship ROM, BIOS, save, cheat, shader-cache, firmware,
+or vendor GPU data.
+
+- Owned firmware base: `8276fb0caf3f8e19a5aa7bccd4183f92339c6db0`.
+- Upstream: [EasyCast 0.3.3](https://github.com/artmanul7/easycast/releases/tag/v0.3.3),
+  [GPL corresponding source](https://github.com/artmanul7/easycast/releases/expanded_assets/v0.3.3),
+  SHA-256 `290194a5c07080b0c96b101b475ab784a2c816af8a51381142ad9b54fb2e24ee`.
+- The old package named EasyCast 0.3.2 Duo refers to Anbernic RG DS Plus,
+  not Retroid. The stock 0.3.3 launcher unloads Panfrost, loads Mali Kbase, checks
+  /dev/mali0, and originally targets DSI-2. Never run it on Duo Lite or copy
+  its libraries/config wholesale. The stock Duo image supplies a 64-bit
+  Freedreno (Turnip Vulkan) ICD and system SDL2/EGL/GBM/DRM/Vulkan libraries.
+  Stock Flycast is a different, unchanged libretro route.
+
+`python3 preflight.py` checks CPU architecture, both firmware and DT board
+identities, the shipped stock ARM64 libraries and exact local Turnip ICD, and
+a unique connected same-card MSM DSI-1 + DP-1 pair in the expected native
+modes. It reads sysfs only; it has no modprobe, shell-out, DRM open, ioctl,
+game launch or equivalent operation. Exit 0 means *profile verified only* and
+JSON always reports `launch_ready=false`. `--fixture-root` is offline. No
+inherited GPU environment override is used. Do not wire it into a launcher or
+read its output as a grant to access KMS.
+
+`sh test-offline.sh` runs adversarial topology fixtures and builds a CPU-only
+layout specification. The exact synthetic pixel tests assert the 4:3 top game
+image fits without crop or warp, a single 270-degree presentation transform,
+a nearest-neighbor integer-scaled 48x32 dedicated VMU grid on the bottom, and both framebuffer
+row orders. The final shader/scanout will need to select the measured row order
+for each connector; this is not a reorientation patch for the game itself.
+If cross tools are present, the test also runs the same binary logic via
+AArch64 QEMU. That proves the CPU algorithm, not physical display or Vulkan.
+
+## Highest-value next hardware check before enabling standalone
+
+On an explicitly authorized Duo Lite test session, use the stock native
+menu release/restore flow (not the RetroArch-specific preload lease shim).
+With a ROM-free pattern, query DRM format/modifier support and Turnip import
+support on the same MSM device. Prove one matching GBM BO can be imported by
+Vulkan, written with known colored corners, synchronized before a paired
+KMS atomic test/commit, displayed upright on both actual connectors, and
+released on exit so BananaOS returns. Exercise no module switch or imported
+Mali runtime. Do not hard-code `card0` or infer displayed row order from memory
+layout. Treat any mismatch as an experimental block with stock Flycast intact.
+
+A successful one-frame qualification does not enable a release. Full standalone
+build ABI, GPL source packaging, game/VMU/audio/input/hotkeys, lower touch,
+frame pacing, timeout/driver error paths, resume/lid and cleanup still require
+verification. Direct scanout/modifier results from EasyPSP or a GLES experiment
+are not evidence that EasyCast's Vulkan import path works.
