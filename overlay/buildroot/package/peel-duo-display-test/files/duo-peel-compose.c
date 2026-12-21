@@ -17,7 +17,7 @@ int peel_duo_gl_init(void *display,void *producer) {
     return ok && fbo[0] && fbo[1] && restored;
 }
 int peel_duo_draw(unsigned src,int fw,int fh,const unsigned tex[2],const int w[2],const int h[2],
-                 const int flip[2],int sy,int sw,int sh,int bx,int by,int bw,int bh) {
+                 const int flip[2],int sx,int sy,int sw,int sh,int bx,int by,int bw,int bh) {
     if (!work || eglGetCurrentContext()!=main_ctx) return 0;
     /* Conservative bring-up fence: never present partially produced buffers. */
     glFinish();
@@ -27,7 +27,7 @@ int peel_duo_draw(unsigned src,int fw,int fh,const unsigned tex[2],const int w[2
         glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,tex[i],0);
     }
     struct duo_target target[2]={
-        {fbo[0],w[0],h[0],270,flip[0],{0,sy,sw,sh}},
+        {fbo[0],w[0],h[0],270,flip[0],{sx,sy,sw,sh}},
         {fbo[1],w[1],h[1],0,flip[1],{bx,by,bw,bh}}
     };
     int ok=duo_blit_pair(&shader,src,fw,fh,target);

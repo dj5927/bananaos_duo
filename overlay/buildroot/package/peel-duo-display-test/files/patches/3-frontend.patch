@@ -110,7 +110,7 @@
 +    screen_rect(1,&bx,&by,&bw,&bh);
 +    const unsigned textures[]={top_panel[b].tex,lower_panel[b].tex};
 +    const int w[]={PW,scr[1].mode.hdisplay},h[]={PH,scr[1].mode.vdisplay};
-+    if (!peel_duo_draw(bufs[b].tex,FW,FH,textures,w,h,duo_rows,FH-ty-th,tw,th,bx,FH-by-bh,bw,bh))
++    if (!peel_duo_draw(bufs[b].tex,FW,FH,textures,w,h,duo_rows,tx,FH-ty-th,tw,th,bx,FH-by-bh,bw,bh))
 +        die("Duo Lite: dual GLES composition failed");
 +    panel_fit[b]=FIT_ASPECT;
 +}

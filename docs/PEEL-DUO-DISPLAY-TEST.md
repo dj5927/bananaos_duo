@@ -19,3 +19,35 @@ Libretro pattern. It does not compile or ship a Peel/Azahar emulator core,
 private Mesa drivers, firmware files, or cheat databases. The release
 corresponding source includes the upstream input, local adaptations and
 component notices. Existing Adreno runtime libraries are used.
+
+### Optional host geometry and context gate
+
+Run `tests/run-peel-duo-geometry-gate.sh` on Linux with a C11 compiler, EGL/GLES3
+development headers, and surfaceless Mesa with no-config-context support. This
+does not change the on-device app, release configuration or installed firmware.
+It calls the same compositor with synthetic coloured atlases and reads back
+both outputs at reduced and actual panel pixel sizes. The test changes source
+width/height and crop origins between frames, exercises all row-order pairs,
+rejects an invalid lower source without updating either output, and checks the
+producer's EGL context, framebuffer, viewport, scissor and mask after every
+draw and teardown. It is not a test of the core's Libretro environment
+negotiation, physical Adreno/KMS, menus, input, performance, or a running game.
+
+### Optional image dependency audit
+
+After building the image, run
+`python3 tests/audit-peel-duo-runtime.py path/to/rootfs.squashfs` with
+`unsquashfs` and `readelf` on the host. It inspects the installed launcher,
+AArch64 frontend/probe/pattern, the MSM DRI library and their shared-library
+closure in the image without mounting it or running any target binary. This
+can separate a missing file, wrong architecture, or missing ABI export from a
+render-output bug. EGL extension support, buffer import, display ownership, and
+visible output can only be checked on the Duo Lite device.
+
+For a device check, open **Peel 3DS Display Test** from the home menu. The
+probe log must show pass for both DSI-1 and DP-1 with identified row order.
+The top coloured quadrants must be upright; the lower magenta/cyan marks must
+stay at their respective corners, and touching inside the lower image must
+move the white pointer without moving the top image. Let it end normally and
+verify that both panels return to the launcher. This still measures the
+fixed-size synthetic tile, not an emulator or live resolution changes.
