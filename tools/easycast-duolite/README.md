@@ -141,3 +141,29 @@ The isolated C helpers expose C linkage to the future C++ EasyCast presenter.
 `sh test-cpp-handoff.sh` links all four modules from a C++17 caller, exercising
 only no-driver inputs. The as-built standalone emulator, game boot, real
 Adreno images/fences and paired KMS output remain unverified.
+
+## Fifth stage: wire the early gate into actual EasyCast 0.3.3 VulkanContext
+
+`0001-v0.3.3-vulkan-context-duolite-route.patch` and
+`easycast_native_duo_route.h` are a source-only upstream-seam adaptation,
+not a complete or registered EasyCast build. They add the decision before
+`SDL_WINDOW_VULKAN` is recreated in `VulkanContext::init` and prevent the
+legacy `EasycastDrmPresenter` from being constructed on known Duo Lite
+hardware. Native opt-in /`EASYCAST_DUOLITE_NATIVE=1` remains unavailable
+until a qualified provider can supply the indexed imported buffers and
+fences; it cannot silently enter the old Mali/DSI route. The firmware identity
+comes from the board file or exact Device Tree token, not an environment
+override. An ordinary SDL path and RG DS legacy `EASYCAST_SCREEN` selection
+are unchanged. There is no edit to the stock BananaOS Flycast route.
+
+`python3 verify_upstream_route.py /path/to/easycast-0.3.3-gpl-sources.tar.gz`
+validates the archive and original renderer hashes, applies the patch with
+zero fuzz to a temporary copy, then compiles the actual patched initialization
+prefix with controlled SDL/constructor/logging stubs. This covers native
+blocked on/off target, conflicting flags, previous top/bottom selection,
+legacy SDL failures and ordinary SDL. To execute the same fixtures in QEMU:
+`--cxx aarch64-linux-gnu-g++ --cxx-flag=-static --runner qemu-aarch64 --runner-arg=-cpu --runner-arg=cortex-a72`.
+This is not a full upstream emulator build or a physical qualification.
+The patch requires copying its new header to the same upstream renderer
+directory before any future full-source compile. None of these files is wired
+into the firmware package or a deployed launcher.

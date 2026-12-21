@@ -1,0 +1,23 @@
+--- a/source/core/rend/vulkan/vulkan_context.cpp
++++ b/source/core/rend/vulkan/vulkan_context.cpp
+@@ -55,0 +56 @@
++#include "easycast_native_duo_route.h"
+@@ -965,0 +967,14 @@
++#ifdef EASYCAST_DIRECT_DRM
++    const auto route = easycast_native::select(easycast_native::firmware_board(),
++        getenv("EASYCAST_DRM_PRESENT"), getenv("EASYCAST_DUOLITE_NATIVE"), false);
++    if (const char *reason = easycast_native::blocking_reason(route)) {
++        ERROR_LOG(RENDERER, "EasyCast Vulkan direct route refused: %s", reason);
++        return false;
++    }
++    // Explicit off-screen transport integration is not a live presenter.
++    if (route != easycast_native::Outcome::sdl &&
++        route != easycast_native::Outcome::legacy_direct) {
++        ERROR_LOG(RENDERER, "EasyCast Vulkan native presenter is not present");
++        return false;
++    }
++#endif
+@@ -969,2 +984 @@
+-    const char *directDrm = getenv("EASYCAST_DRM_PRESENT");
+-    if (directDrm && !strcmp(directDrm, "1")) {
++    if (route == easycast_native::Outcome::legacy_direct) {
