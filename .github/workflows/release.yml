@@ -57,9 +57,18 @@ jobs:
               printf '\n--- Final build output ---\n'
               tail -45 "$RUNNER_TEMP/duolite-release.log"
               printf '\n```\n'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } > "$RUNNER_TEMP/duolite-release-failure.txt"
+            cat "$RUNNER_TEMP/duolite-release-failure.txt" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$result"
+      - name: Upload bounded QA failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: duolite-build-failure
+          retention-days: 3
+          path: ${{ runner.temp }}/duolite-release-failure.txt
+          if-no-files-found: ignore
       - name: Verify complete staged artifact hashes
         working-directory: dist
         run: sha256sum --strict -c SHA256SUMS-duolite.txt
