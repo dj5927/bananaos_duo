@@ -263,3 +263,41 @@ this patch does not add either to alpha.65. Only then can the trusted owner call
 `test-ui-owner-hook.sh /local/path/to/BananaLinux.git` reconstructs the patched
 KMS after checking the pinned commit and compiles both default and opt-in builds.
 The synthetic fixture must not be mistaken for testing either screen on hardware.
+
+### Composed owner test and next device evidence
+
+Run `sh test-ui-owner-cohort.sh --synthetic-only /local/path/to/BananaLinux.git`.
+This explicit developer test reconstructs the pinned KMS under a temporary
+directory, then checks the real patched Display method through the two read-only
+plane matches, the actual owner bridge, and the qualifier boundary. Pipes
+represent pre-opened descriptor lifetimes, and fixture functions replace KMS
+reads and the final hardware qualifier. It neither claims Vulkan import nor
+contains an installation action. The fixture peer is injected only into the
+disposable copy, not the UI patch. Build with a C11/C++17 toolchain and libdrm;
+use `CC`, `CXX`, `NATIVE_CFLAGS`, `NATIVE_LIBS`, and optionally an executable
+`UI_TEST_RUNNER` to cross-compile and run the fixture under an emulator.
+
+Stock alpha.65's UI session has its original primary descriptor, but does not
+supply a same-process render descriptor or a fixed Turnip ICD for this trial.
+The game launcher inherits a probe-ineligible one-panel lease, not the UI's
+primary. A future authorized developer build can register a manual diagnostic
+callback running **on the current UI owner thread**. It should show
+`not available: owner has no eligible render FD` unless its renderer has already
+provided an authorized, matching, close-on-exec render FD. It must not obtain
+an FD via environment, command-line number, IPC or a game lease, change process
+privileges, acquire a lease, or open a device in the diagnostic. After the owner
+is idle and both panels are unleased, only the explicit trial may call the
+opt-in Display method, passing a known common modifier and fixed stock Turnip
+ICD selected before Vulkan initialization. Do not install a privileged launcher.
+
+Example expected **device evidence** (not recorded): both verified panel routes,
+one exact modifier, both native-sized images bound and released, and a diagnostic
+line reporting no queue submission or scanout. Example of the successful log:
+```text
+off-screen import bound both panels: modifier=0x<qualified> top=1080x1920 pitch=<n> bottom=1280x960 pitch=<n>
+off-screen only: both imports released; no queue submission or scanout
+```
+If ownership, fence properties,
+render identity, or either import fails, the trial stops; the regular launcher
+should stay active and retain ownership. No hardware test or OTA is part of this
+source package.
