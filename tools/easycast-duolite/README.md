@@ -178,3 +178,9 @@ slot generation and must drain the export ticket before resetting the
 fence again. Malformed or repeated command-buffer handles are rejected.
 The mock verifies command order and the borrowed-fence ownership; this
 call is deliberately not installed in the actual renderer yet.
+
+The qualification tool and private importer share a query for the exact Vulkan
+ABGR8888 modifier, image usage and DMA-BUF importability. The importer rechecks
+the GBM file descriptor's actual render major/minor and returned image limits
+before allocating a BO. Failure does not select another GPU or modifier.
+This only qualifies advertised support, not real import/scanout or a release.

@@ -26,6 +26,7 @@
 #define DRM_FD 39
 #define DMA_FD 42
 
+static int queried, started, query_mode, dmajor;
 static int dminor, wrong_plane, fail_image, fail_allocation, fail_bind;
 static int bo_count, image_count, memory_count, user_closes, driver_consumes;
 
@@ -80,8 +81,37 @@ void vkGetPhysicalDeviceProperties2(VkPhysicalDevice physical, VkPhysicalDeviceP
     assert(drm && drm->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT);
     props->properties.apiVersion = VK_API_VERSION_1_1;
     drm->hasRender=VK_TRUE;
-    drm->renderMajor = 226;
+    drm->renderMajor = dmajor;
     drm->renderMinor = dminor;
+}
+VkResult vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physical,
+    const VkPhysicalDeviceImageFormatInfo2 *p, VkImageFormatProperties2 *props)
+{
+    assert(physical == PHYSICAL && p->format == VK_FORMAT_R8G8B8A8_UNORM &&
+           p->type == VK_IMAGE_TYPE_2D && !p->flags &&
+           p->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
+           p->usage == (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT));
+    const VkPhysicalDeviceExternalImageFormatInfo *external = p->pNext;
+    assert(external && external->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO &&
+           external->handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+    const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *mod = external->pNext;
+    assert(mod && mod->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT &&
+           mod->drmFormatModifier == MODIFIER && mod->sharingMode == VK_SHARING_MODE_EXCLUSIVE);
+    VkExternalImageFormatProperties *x = props->pNext;
+    assert(x && x->sType == VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES);
+    ++queried;
+    if (query_mode == 1) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    props->imageFormatProperties = (VkImageFormatProperties){
+        .maxExtent = {1280,query_mode == 4 ? 1919 : 1920,1},
+        .maxMipLevels = 1, .maxArrayLayers = 1,
+        .sampleCounts = query_mode == 5 ? VK_SAMPLE_COUNT_2_BIT : VK_SAMPLE_COUNT_1_BIT
+    };
+    x->externalMemoryProperties = (VkExternalMemoryProperties){
+        .compatibleHandleTypes = query_mode == 2 ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT : external->handleType,
+        .externalMemoryFeatures = query_mode == 3 ? VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT :
+            VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT | VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT,
+    };
+    return VK_SUCCESS;
 }
 struct gbm_bo *gbm_bo_create_with_modifiers2(struct gbm_device *gbm,
     uint32_t width,uint32_t height,uint32_t format,const uint64_t *mods,
@@ -91,6 +121,7 @@ struct gbm_bo *gbm_bo_create_with_modifiers2(struct gbm_device *gbm,
            count==1 && mods[0]==MODIFIER &&
            flags==(GBM_BO_USE_SCANOUT|GBM_BO_USE_RENDERING));
     ++bo_count;
+    ++started;
     return BO;
 }
 uint32_t gbm_bo_get_format(struct gbm_bo *bo) { assert(bo==BO); return DUO_FOURCC; }
@@ -181,7 +212,7 @@ void vkFreeMemory(VkDevice d,VkDeviceMemory m,const VkAllocationCallbacks *a)
 static void expect(enum duo_import_status status,int uc,int dc)
 {
     struct duo_imported_buffer result={0};
-    user_closes=driver_consumes=0;
+    user_closes=driver_consumes=queried=started=0;
     assert(duo_try_offscreen_import(GBM,PHYSICAL,DEVICE,1080,1920,MODIFIER,&result)==status);
     if (status==DUO_IMPORT_OK) {
         assert(result.bo==BO && result.image==IMAGE && result.memory==MEMORY);
@@ -191,15 +222,22 @@ static void expect(enum duo_import_status status,int uc,int dc)
     assert(!result.bo && !result.image && !result.memory);
     assert(!bo_count && !image_count && !memory_count);
     assert(user_closes==uc && driver_consumes==dc);
+    assert(queried == (status != DUO_IMPORT_SAME_RENDER_DEVICE));
+    assert(started == (status != DUO_IMPORT_SAME_RENDER_DEVICE &&
+                       status != DUO_IMPORT_UNSUPPORTED_VK_TUPLE));
 }
 int main(void)
 {
-    dminor=129; expect(DUO_IMPORT_SAME_RENDER_DEVICE,0,0);
-    dminor=128; wrong_plane=1; expect(DUO_IMPORT_LAYOUT,0,0);
+    dmajor=225; dminor=128; expect(DUO_IMPORT_SAME_RENDER_DEVICE,0,0);
+    dmajor=226; dminor=129; expect(DUO_IMPORT_SAME_RENDER_DEVICE,0,0);
+    dminor=128;
+    for(query_mode=1; query_mode<=5; ++query_mode)
+        expect(DUO_IMPORT_UNSUPPORTED_VK_TUPLE,0,0);
+    query_mode=0; wrong_plane=1; expect(DUO_IMPORT_LAYOUT,0,0);
     wrong_plane=0; fail_image=1; expect(DUO_IMPORT_VK_IMAGE,1,0);
     fail_image=0; fail_allocation=1; expect(DUO_IMPORT_MEMORY,1,0);
     fail_allocation=0; fail_bind=1; expect(DUO_IMPORT_BIND,0,1);
     fail_bind=0; expect(DUO_IMPORT_OK,0,1);
-    puts("mock GBM-to-VkImage lifecycle: matched node, explicit layout, DMA ownership and failed cleanup verified");
+    puts("mock GBM-to-VkImage lifecycle: 12 cases: exact node and import tuple gate allocation; layout and DMA ownership verified");
     return 0;
 }

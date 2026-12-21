@@ -6,6 +6,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include "shared_format.h"
+#include "vk_import_caps.h"
 #include "active_panels.h"
 
 #include <xf86drm.h>
@@ -210,40 +211,6 @@ static int sync_file_transfer(VkPhysicalDevice p)
         (properties.externalSemaphoreFeatures & both) == both;
 }
 
-static int dma_buf_image(VkPhysicalDevice p, uint64_t modifier)
-{
-    VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
-        .drmFormatModifier = modifier, .sharingMode = VK_SHARING_MODE_EXCLUSIVE
-    };
-    VkPhysicalDeviceExternalImageFormatInfo external = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO, .pNext = &mod,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
-    };
-    VkPhysicalDeviceImageFormatInfo2 image = {
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, .pNext = &external,
-        /* ABGR8888 uses R,G,B,A byte order in the little-endian DRM UAPI. */
-        .format = VK_FORMAT_R8G8B8A8_UNORM, .type = VK_IMAGE_TYPE_2D,
-        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-        .usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-    };
-    VkExternalImageFormatProperties external_properties = {
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES
-    };
-    VkImageFormatProperties2 properties = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &external_properties
-    };
-    if (vkGetPhysicalDeviceImageFormatProperties2(p, &image, &properties) != VK_SUCCESS)
-        return 0;
-    VkExternalMemoryProperties memory = external_properties.externalMemoryProperties;
-    return (memory.compatibleHandleTypes & external.handleType) &&
-           (memory.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
-         /* Dimensions cover the full native top and bottom targets. */
-           properties.imageFormatProperties.maxExtent.width >= 1280 &&
-           properties.imageFormatProperties.maxExtent.height >= 1920 &&
-           (properties.imageFormatProperties.sampleCounts & VK_SAMPLE_COUNT_1_BIT);
-}
-
 static int filter_modifiers(VkPhysicalDevice p, const struct duo_formats *input,
                             struct duo_formats *output)
 {
@@ -253,7 +220,7 @@ static int filter_modifiers(VkPhysicalDevice p, const struct duo_formats *input,
     VkFormatProperties2 properties = {
         .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &list
     };
-    vkGetPhysicalDeviceFormatProperties2(p, VK_FORMAT_R8G8B8A8_UNORM, &properties);
+    vkGetPhysicalDeviceFormatProperties2(p, DUO_SCANOUT_VK_FORMAT, &properties);
     if (!list.drmFormatModifierCount || list.drmFormatModifierCount > MAX_VK_MODIFIERS)
         return 0;
     list.pDrmFormatModifierProperties = calloc(list.drmFormatModifierCount,
@@ -261,7 +228,7 @@ static int filter_modifiers(VkPhysicalDevice p, const struct duo_formats *input,
     if (!list.pDrmFormatModifierProperties)
         return 0;
     const unsigned capacity = list.drmFormatModifierCount;
-    vkGetPhysicalDeviceFormatProperties2(p, VK_FORMAT_R8G8B8A8_UNORM, &properties);
+    vkGetPhysicalDeviceFormatProperties2(p, DUO_SCANOUT_VK_FORMAT, &properties);
     int ok = list.drmFormatModifierCount <= capacity;
     const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
                                         VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
@@ -271,7 +238,7 @@ static int filter_modifiers(VkPhysicalDevice p, const struct duo_formats *input,
             if (mod->drmFormatModifier == input->modifier[i] &&
                 mod->drmFormatModifierPlaneCount == 1 &&
                 (mod->drmFormatModifierTilingFeatures & needed) == needed &&
-                dma_buf_image(p, mod->drmFormatModifier)) {
+                duo_query_scanout_import(p, mod->drmFormatModifier, 1280, 1920)) {
                 ok = duo_format_add(output, mod->drmFormatModifier);
                 break;
             }

@@ -3,6 +3,7 @@
 #define _FILE_OFFSET_BITS 64
 #include "offscreen_import.h"
 #include "shared_format.h"
+#include "vk_import_caps.h"
 
 #include <fcntl.h>
 #include <stdint.h>
@@ -13,7 +14,6 @@
 #include <xf86drm.h>
 
 #define MAX_TEST_ALLOCATION (UINT64_C(128)*1024*1024)
-#define IMPORT_USAGE (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
 
 static int native_extent(unsigned width, unsigned height)
 {
@@ -100,6 +100,8 @@ enum duo_import_status duo_try_offscreen_import(
         return DUO_IMPORT_ARGUMENT;
     if (!verify_render(render_gbm, physical))
         return DUO_IMPORT_SAME_RENDER_DEVICE;
+    if (!duo_query_scanout_import(physical, modifier, width, height))
+        return DUO_IMPORT_UNSUPPORTED_VK_TUPLE;
 
     enum duo_import_status status = DUO_IMPORT_GBM_ALLOCATION;
     struct duo_imported_buffer buf = {0};
@@ -144,10 +146,10 @@ enum duo_import_status duo_try_offscreen_import(
     };
     const VkImageCreateInfo image = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &external_image,
-        .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .imageType = VK_IMAGE_TYPE_2D, .format = DUO_SCANOUT_VK_FORMAT,
         .extent = {width,height,1}, .mipLevels = 1, .arrayLayers = 1,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-        .usage = IMPORT_USAGE, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .usage = DUO_SCANOUT_IMPORT_USAGE, .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
     };
     status = DUO_IMPORT_VK_IMAGE;

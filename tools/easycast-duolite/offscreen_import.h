@@ -18,7 +18,8 @@ enum duo_import_status {
     DUO_IMPORT_DMA_FD,
     DUO_IMPORT_VK_IMAGE,
     DUO_IMPORT_MEMORY,
-    DUO_IMPORT_BIND
+    DUO_IMPORT_BIND,
+    DUO_IMPORT_UNSUPPORTED_VK_TUPLE
 };
 
 struct duo_imported_buffer {
@@ -33,7 +34,8 @@ struct duo_imported_buffer {
  * Caller must use an empty result, a VK device created on the supplied
  * physical device with external memory/modifier extensions enabled, and
  * a prior validated one-plane ABGR8888 modifier for the intended MSM plane.
- * The GBM display/render relationship is checked again after handoff.
+ * The actual GBM render identity and exact Vulkan import capability are checked
+ * before allocation. No alternate device or modifier is tried.
  */
 enum duo_import_status duo_try_offscreen_import(
     struct gbm_device *render_gbm, VkPhysicalDevice physical,
