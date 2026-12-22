@@ -1,0 +1,61 @@
+name: Resume exact qualified Duo Lite alpha.2 draft
+on:
+  push:
+    branches: ['release/duolite-080-alpha2-draft-492168775']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: duolite-publish-v0.8.0-alpha.2
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: dj5927/bananaos_duo
+  BUILD_RUN: '50941054996'
+  BUILD_JOB: '157261198836'
+  ARTIFACT: '17501824637'
+  SOURCE: 35b612d94d88a90bc1039cb5980eef37e9087487
+  ZIP_SHA: 12e8f8370123c1dfe4e01145f57a5bb67d3747923d211ad8ccf0a2cd71052ada
+  ZIP_SIZE: '2755131507'
+  VERSION: 0.8.0-alpha.2
+  TAG: v0.8.0-alpha.2
+  QUAL_RUN: '50955990316'
+  QUAL_JOB: '157306721153'
+  QUAL_HEAD: 17b1bdaf4e375903f10aa4fad680a67ee8297676
+  ACCEPTED_OTA: fa8965665b6d8e409967b59dba42e1fc514d0c5deeb6701839aa7f6bab2faf36
+  ACCEPTED_IMAGE: 3fa03356c9aba291b034a1c5c40cc5a3a9e583ec665f4303b9a5a8dd120bb36f
+jobs:
+  resume-test-draft:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/release/duolite-080-alpha2-draft-492168775'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+      - name: Verify completed exact acceptance job and its actual pinned output
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$QUAL_RUN" |
+            jq -e --arg head "$QUAL_HEAD" --arg repo "$GH_REPO" '
+              .status=="completed" and .conclusion=="failure" and .head_sha==$head
+              and .head_repository.full_name==$repo and .repository.full_name==$repo
+              and .head_branch=="release/duolite-080-alpha2-ota-50941054996"
+              and .path==".github/workflows/publish-duolite-verified-alpha2-ota.yml"'
+          gh api "repos/$GH_REPO/actions/jobs/$QUAL_JOB" |
+            jq -e --arg run "$QUAL_RUN" --arg head "$QUAL_HEAD" '
+              .run_id==($run|tonumber) and .head_sha==$head and .name=="qualify"
+              and .status=="completed" and .conclusion=="success"
+              and any(.steps[]; .name=="Verify alpha.1 to exact alpha.2 A/B and corresponding source" and .conclusion=="success")'
+          gh api "repos/$GH_REPO/actions/jobs/$QUAL_JOB/logs" |
+            python3 -B scripts/release-alpha2/verify-passed-run.py |
+            jq -e --arg ota "$ACCEPTED_OTA" --arg image "$ACCEPTED_IMAGE" '.otaSha256==$ota and .kernelImageSha256==$image'
+      - name: Re-fetch exact CI artifact and rederive both already-qualified firmware pins
+        shell: bash
+        run: bash scripts/release-alpha2/fetch.sh "$RUNNER_TEMP/alpha2"
+      - name: Upload by pinned draft ID, verify all remote digests, and publish trial only
+        shell: bash
+        run: bash scripts/release-alpha2/resume-draft.sh "$RUNNER_TEMP/alpha2"
