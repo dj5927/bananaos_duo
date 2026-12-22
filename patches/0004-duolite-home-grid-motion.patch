@@ -1,0 +1,179 @@
+--- a/ui/rnds/RndsUI.cpp
++++ b/ui/rnds/RndsUI.cpp
+@@ -1,5 +1,6 @@
+ #include "RndsUI.h"
+ #include "HomeGrid.h"
++#include "HomeMotion.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -1149,16 +1150,18 @@
+ 
+ 		void dataChanged()
+ 		{
++			homeMotion.reset();
+ 			sysCache.clear();
+ 			gameCache.clear();
+ 		}
+ 
+ 		bool homeEdit = false;
++		HomeMotion homeMotion;
+ 		std::string heldHome;
+ 		int heldIndex = -1;
+ 
+ 		HomeGrid homeGrid() { return HomeGrid(src->homeRows(), sysCount(), ui->mSys, be->layoutWidth(1,s)); }
+-		void zoomHome(int delta) { src->setHomeRows(src->homeRows()+delta); render(false); }
++		void zoomHome(int delta) { homeMotion.reset(); src->setHomeRows(src->homeRows()+delta); render(false); }
+ 		void finishHome() { heldHome.clear(); heldIndex=-1; homeEdit=false; render(false); }
+ 		void placeHome()
+ 		{
+@@ -1181,9 +1184,9 @@
+ 			int at=0; for(int i=0;i<sysCount();++i) if(sys(i).id==id) at=i;
+ 			setSystem(at); render(false);
+ 		}
+-		void homeVertical(int dir) { setSystem(homeGrid().vertical(ui->mSys,dir)); }
++		void homeVertical(int dir) { setSystem(homeGrid().vertical(ui->mSys,dir),dir); }
+ 		void homePage(int dir) {
+-			if(sysCount()) setSystem(std::clamp(ui->mSys+dir*homeGrid().capacity,0,sysCount()-1));
++			if(sysCount()) setSystem(std::clamp(ui->mSys+dir*homeGrid().capacity,0,sysCount()-1),dir);
+ 		}
+ 		struct HomeFace { Face face; float x, w; };
+ 		std::vector<HomeFace> homeEditFaces()
+@@ -1249,27 +1252,45 @@
+ 
+ 			std::string title=homeEdit ? (heldHome.empty() ? "Edit home menu" : "Choose a position") : (sysCount() ? sys(ui->mSys).name : "Home menu");
+ 			drawFit(title,ts(true,24),72,15,30,w-144,INK,true,true);
+-			for(int i=g.first;i<std::min(sysCount(),g.first+g.capacity);++i) {
+-				const auto& si=sys(i); bool selected=i==ui->mSys;
+-				float size=g.icon*(selected?1.10f:1.0f);
+-				float x=g.x(i)+(g.icon-size)/2,y=g.y(i)+(g.icon-size)/2;
+-				drawBox(slotBox(selected),x,y,size,size);
+-				Sprite ic=icon(si.icon);
+-				if(ic.valid()) be->draw(ic.tex,X(x+size/12),X(y+size/12),X(size*5/6),X(size*5/6),Color(1,1,1,1));
+-				if(si.id==heldHome) drawBox(badgeBox(),x+size-12,y+3,10,10);
+-				Verbatim vb;
+-				drawFit(si.name,ts(false,g.rows>=3 ? 12 : 16),g.x(i)-(g.cellWidth-g.icon)/2+2,g.y(i)+g.icon+6,18,g.cellWidth-4,selected?INK:MUTED,false,true);
+-			}
++			const bool animate = !homeEdit && src->topMotion();
++			auto page = [&](const HomeGrid& grid, float offset, int cursor, bool easing) {
++				for(int i=grid.first;i<std::min(sysCount(),grid.first+grid.capacity);++i) {
++					const auto& si=sys(i); const bool selected=i==cursor;
++					const float zoom=easing ? homeMotion.scale(i,cursor,now) : (selected?1.1f:1.0f);
++					const float size=grid.icon*zoom;
++					const float x=grid.x(i)+(grid.icon-size)/2+offset, y=grid.y(i)+(grid.icon-size)/2;
++					if (x+size < 0 || x > w) continue;
++					drawBox(slotBox(selected),x,y,size,size);
++					Sprite ic=icon(si.icon);
++					if(ic.valid()) be->draw(ic.tex,X(x+size/12),X(y+size/12),X(size*5/6),X(size*5/6),Color(1,1,1,1));
++					if(si.id==heldHome) drawBox(badgeBox(),x+size-12,y+3,10,10);
++					Verbatim vb;
++					drawFit(si.name,ts(false,grid.rows>=3 ? 12 : 16),grid.x(i)-(grid.cellWidth-grid.icon)/2+2+offset,grid.y(i)+grid.icon+6,18,grid.cellWidth-4,selected?INK:MUTED,false,true);
++				}
++			};
++			if (animate && homeMotion.newFirst==g.first && homeMotion.page(now)) {
++				const HomeGrid prev(g.rows,sysCount(),homeMotion.oldFirst,w);
++				const int oldCursor=homeMotion.pageCursor;
++				be->pushClip(0,std::round(X(67)),std::round(X(w)),std::round(X(312)));
++				page(prev,homeMotion.pageOffset(true,now,w),oldCursor,false);
++				page(g,homeMotion.pageOffset(false,now,w),ui->mSys,true);
++				be->popClip();
++			} else
++				page(g,0,ui->mSys,animate);
+ 			drawHomeRail(); drawHomeControls();
+ 			be->endScreen();
+ 		}
+ 
+ 		// ---- input ----
+-		void setSystem(int i)
++		void setSystem(int i, int intent = 0)
+ 		{
+ 			int n = sysCount();
+ 			if (n == 0) return;
++			const int before = ui->mSys;
++			const auto grid = homeGrid();
+ 			ui->mSys = ((i % n) + n) % n;
++			homeMotion.navigate(ui->mView==HOME && grid.rows>1 && !homeEdit && src->topMotion(),
++				before,ui->mSys,grid.first,homeGrid().first,grid.capacity,intent,now);
+ 			src->selectSystem(ui->mSys);
+ 			render(true);
+ 		}
+@@ -1287,7 +1308,7 @@
+ 		void nudge(int dir)
+ 		{
+ 			lastDir = dir;
+-			if (ui->mView == HOME) setSystem(ui->mSys + dir);
++			if (ui->mView == HOME) setSystem(ui->mSys + dir,dir);
+ 			else if (ui->mView == LIBRARY) setGame(ui->mGame + dir);
+ 		}
+ 
+@@ -2575,6 +2596,7 @@
+ 	void UI::setHome(int sys)
+ 	{
+ 		bool same = mView == HOME && mSys == sys && !d->shellKey.empty();
++		d->homeMotion.reset();
+ 		mView = HOME;
+ 		mSys = sys;
+ 		d->launchAt = -1;
+@@ -2674,6 +2696,7 @@
+ 		float cx = x / d->s, cy = y / d->s;
+ 		if (down)
+ 		{
++			d->homeMotion.reset();	// hit testing always follows the actual grid, not an outgoing page
+ 			d->pointerDown = true;
+ 			d->swiped = false;
+ 			d->downX = cx; d->downY = cy;
+@@ -2759,6 +2782,7 @@
+ 	bool UI::animating() const
+ 	{
+ 		double now = d->now;
++		if (mView==HOME && d->src->topMotion() && d->homeMotion.active(now)) return true;
+ 		if (now - d->topAt < 280 || now - d->shellAt < 280 || now - d->popAt < 320 || now - d->thumbAt < 350) return true;
+ 		if (d->mqMoving) return true;	// a marquee scrolling
+ 		for (auto& st : d->slots)
+--- /dev/null
++++ b/ui/rnds/HomeMotion.h
+@@ -0,0 +1,44 @@
++#pragma once
++#include <algorithm>
++#include <cstdlib>
++namespace rnds {
++struct HomeMotion {
++    static constexpr double CursorMs = 115, PageMs = 160;
++    int from=-1, to=-1, oldFirst=-1, newFirst=-1, pageCursor=-1, direction=0;
++    double cursorAt=-1, pageAt=-1;
++    float fromOrigin=1.1f, toOrigin=1.0f;
++
++    void reset() { *this = {}; }
++    static float progress(double now, double start, double duration) {
++        const float x = (float)std::clamp((now-start)/duration, 0.0, 1.0);
++        return 1-(1-x)*(1-x)*(1-x);
++    }
++    bool page(double now) const { return pageAt>=0 && now-pageAt < PageMs; }
++    bool active(double now) const { return page(now) || (cursorAt>=0 && now-cursorAt < CursorMs); }
++    float scale(int index, int cursor, double now) const {
++        if (cursorAt>=0 && cursor==to) {
++            const float p=progress(now,cursorAt,CursorMs);
++            if (index==to) return toOrigin+(1.1f-toOrigin)*p;
++            if (index==from) return fromOrigin+(1.0f-fromOrigin)*p;
++        }
++        return index==cursor ? 1.1f : 1.0f;
++    }
++    void navigate(bool enabled, int before, int after, int firstBefore, int firstAfter,
++                  int capacity, int intent, double now) {
++        if (!enabled || !intent || capacity<=0) { reset(); return; }
++        if (before==after) return;
++        const float nextFrom=scale(before,before,now), nextTo=scale(after,before,now);
++        from=before; to=after; fromOrigin=nextFrom; toOrigin=nextTo; cursorAt=now;
++        if (firstBefore==firstAfter) return;
++        // Wrap and direct leaps should land immediately, not imply non-adjacent pages.
++        if (std::abs(firstAfter-firstBefore)!=capacity ||
++            ((firstAfter>firstBefore)!=(intent>0))) { pageAt=-1; return; }
++        oldFirst=firstBefore; newFirst=firstAfter; pageCursor=before;
++        direction=intent>0?1:-1; pageAt=now;
++    }
++    float pageOffset(bool old, double now, float width) const {
++        const float p=progress(now,pageAt,PageMs);
++        return direction*width*(old ? -p : 1-p);
++    }
++};
++}

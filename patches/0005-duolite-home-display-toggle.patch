@@ -1,0 +1,67 @@
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3569,8 +3569,11 @@
+ 	double dispRetryAt = 0;	// the panels after a game: opened again until they come back
+ 	bool shuttingDown = false;	// SIGTERM: rcK (a shutdown or a restart), so the shutdown animation plays
+ 	double gameEnded = -1e9;
+-	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
+-	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
++	#ifdef BANANA_DUOLITE_BUILD
++	const bool duoHomePartialCopy = banana::detectBoard() == "duolite";
++#else
++	constexpr bool duoHomePartialCopy = false;
++#endif
+ 	bool drawnHomeDamage = false;
+ 	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
+ 	int lastMinute = -1;
+@@ -5689,7 +5692,7 @@
+ 				std::lock_guard<std::mutex> l(worker.uiLock);
+ 				const bool settingsOpen = settingsView.isOpen();
+ 				const auto view = ui->view();
+-				drawnHomeDamage = homeDamageTrial && !settingsOpen &&
++				drawnHomeDamage = duoHomePartialCopy && settings["duo_home_copy"] != "off" && !settingsOpen &&
+ 					(view == rnds::UI::HOME || view == rnds::UI::LIBRARY);
+ 				if (settingsOpen) settingsView.render();
+ 				else ui->render();
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -659,6 +659,9 @@
+ 				"A DS game's own icon, as the DSi menu shows it. Other games show their logo, or their box art without one." });
+ 			add(TO, "picture", "Motion", "The menu's gentle movement and shine.", menu, "motion", { "On", "Off" }, { "on", "off" });
+ 			hint({ "The menu moves and shines.", "The menu holds still, and saves a little battery." });
++			if (board_() == "duolite")
++				add(TO, "picture", "Home display optimization", "Copy only changed areas in Home and game lists. Turn off if you see display glitches.", menu, "duo_home_copy",
++				    { "On", "Off" }, { "on", "off" });
+ 			add(TO, "picture", "Reset theme options", "The accent, its text, the game pictures and motion as they first were. Press A twice.",
+ 				"", "theme_reset", { "" }, { "" }, Item::ACTION);
+ 		}
+--- a/ui/src/settings_defaults.cpp
++++ b/ui/src/settings_defaults.cpp
+@@ -69,6 +69,7 @@
+ 			{ "accent_text", "auto", ENUM, ACCENT_TEXT, 0, 0 },
+ 			{ "theme", "dark", TEXT, nullptr, 0, 0 },
+ 			{ "motion", "on", ENUM, ON_OFF, 0, 0 },
++			{ "duo_home_copy", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "ds_cart_art", "box", ENUM, DS_CART_ART, 0, 0 },
+ 			{ "homesync_games", "all", ENUM, ALL_CHOSEN, 0, 0 },
+ 			{ "sounds", "on", ENUM, SOUNDS, 0, 0 },
+--- a/ui/assets/lang/ko.tsv
++++ b/ui/assets/lang/ko.tsv
+@@ -4074,3 +4074,6 @@
+ settings		PortMaster	PortMaster
+ settings		Ports	Ports
+ menu		Edit	편집
++
++settings		Home display optimization	홈 화면 출력 최적화
++settings		Copy only changed areas in Home and game lists. Turn off if you see display glitches.	홈과 게임 목록에서 바뀐 영역만 화면으로 보냅니다. 화면 이상이 보이면 꺼 주세요.
+--- a/system/rootfs/etc/banana/settings.conf
++++ b/system/rootfs/etc/banana/settings.conf
+@@ -9,6 +9,8 @@
+ accent_text = auto
+ # motion: off holds the top screen still (no bob), a little less battery
+ motion = on
++# duo_home_copy: Duo Lite only; off restores whole-screen copies for Home and game lists
++duo_home_copy = on
+ # ds_cart_art: Look & sound > Theme options > Game pictures. DS cartridges on the bottom screen: box (the scraped box art; the game's own icon without one) or icon (every DS
+ # game's own icon, as the DSi menu shows it)
+ ds_cart_art = box

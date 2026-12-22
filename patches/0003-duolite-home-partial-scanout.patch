@@ -1,0 +1,167 @@
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -414,6 +414,7 @@
+ 		if (fd < 0) return;
+ 		drmSetMaster(fd);
+ 		if (leased < 0) planesUpright(fd);
++		for (auto& panel : p) panel.transformedValid[0] = panel.transformedValid[1] = false;
+ 		for (int s = 0; s < 2; s++)
+ 			if (!panelLeased(s) && !setCrtc(s, p[s].buf[p[s].front].fb, "restore")) failedSets++;
+ 		pending = 0;
+@@ -433,6 +434,7 @@
+ 			pn.front = 0;
+ 			pn.missed[0] = Damage();
+ 			pn.missed[1] = Damage();
++			pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 			drmSetMaster(fd);
+ 			setCrtc(s, pn.buf[0].fb, "blank");
+ 		}
+@@ -528,7 +530,7 @@
+ 		leasedPrimary=leasedOverlay=0;
+ 	}
+ 
+-	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2])
++	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial)
+ 	{
+ 		submitted = false;
+ 		if (fd < 0 || pending) return false;
+@@ -552,6 +554,7 @@
+ 			const bool fitted = pn.rotation || pn.width != sw || pn.height != H;
+ 			if (fitted && s == softScreen)
+ 			{
++				pn.transformedValid[back] = false;
+ 				static thread_local std::vector<uint32_t> corrected;
+ 				corrected.resize((size_t)sw * H);
+ 				for (int y = 0; y < H; y++)
+@@ -559,7 +562,15 @@
+ 				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, corrected.data(), sw, H);
+ 			}
+ 			else if (fitted)
+-				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H);
++			{
++				const ScanoutRect changed{d.x0, d.y0, d.x1, d.y1};
++				// Keep the flip order and two-buffer damage history unchanged.
++				const bool partial = homeDamageTrial && s == 0 && leased < 0 &&
++					pn.rotation == 270 && pn.transformedValid[back];
++				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H,
++					partial ? &changed : nullptr);
++				pn.transformedValid[back] = true;
++			}
+ 			else if (s == softScreen)
+ 			{
+ 				// (the screen without the colour table, corrected here: a row at a time into cached memory, then copied out
+@@ -590,6 +601,7 @@
+ 				// (1 s) ran out, and without the master every flip and every modeset failed: the panels kept the old
+ 				// picture while frames were drawn for nobody (the first-boot arrival "froze", 2026-10-27)
+ 				failedFlips++;
++				pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 				drmSetMaster(fd);
+ 				if (!setCrtc(s, bf.fb, "flip fallback")) failedSets++;
+ 				else submitted = true;
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -44,7 +44,7 @@
+ 		bool masterAtOpen = false;	// the master was had at open() (else another program still held it after the wait)
+ 		int failedFlips = 0, failedSets = 0;	// page flips refused, and of those not put up by a modeset either (no master)
+ 		// the composed screens (rows of width() words) and what changed on each since the last present
+-		bool present(const uint32_t* const screens[2], const Damage dmg[2]);
++		bool present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial = false);
+ 		void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+@@ -85,7 +85,7 @@
+ 	private:
+ 		bool submitted = false;
+ 		struct Buf { uint32_t handle = 0, fb = 0, pitch = 0; uint64_t size = 0; uint8_t* map = nullptr; };
+-		struct Panel { uint32_t conn = 0, crtc = 0; std::string connName; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; int setFails = 0; int width = 0, height = 0, rotation = 0; };
++		struct Panel { uint32_t conn = 0, crtc = 0; std::string connName; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; bool transformedValid[2] = {}; int setFails = 0; int width = 0, height = 0, rotation = 0; };
+ 		int fd = -1, W = 0, H = 0, pending = 0, leased = -1;
+ 		// the screen colours asked for, and the screen whose frames present() corrects (the second one corrected: #74)
+ 		ScreenColors colors;
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3569,6 +3569,9 @@
+ 	double dispRetryAt = 0;	// the panels after a game: opened again until they come back
+ 	bool shuttingDown = false;	// SIGTERM: rcK (a shutdown or a restart), so the shutdown animation plays
+ 	double gameEnded = -1e9;
++	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
++	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
++	bool drawnHomeDamage = false;
+ 	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
+ 	int lastMinute = -1;
+ 	pkmn::Companion companion;	// the game panel's Pokémon companion (pokemon.h), for the game running
+@@ -5684,7 +5687,11 @@
+ 			double t0 = nowMs();
+ 			{
+ 				std::lock_guard<std::mutex> l(worker.uiLock);
+-				if (settingsView.isOpen()) settingsView.render();
++				const bool settingsOpen = settingsView.isOpen();
++				const auto view = ui->view();
++				drawnHomeDamage = homeDamageTrial && !settingsOpen &&
++					(view == rnds::UI::HOME || view == rnds::UI::LIBRARY);
++				if (settingsOpen) settingsView.render();
+ 				else ui->render();
+ 			}
+ 			fstat.draw(t0, nowMs() - t0);
+@@ -5696,7 +5703,7 @@
+ 			const uint32_t* scr[2] = { be.pixels(0), be.pixels(1) };
+ 			Damage dmg[2] = { be.takeDamage(0), be.takeDamage(1) };
+ 			double t0 = nowMs();
+-			bool flipped = disp.present(scr, dmg);
++			bool flipped = disp.present(scr, dmg, drawnHomeDamage);
+ 			menuFrameQueued = menuFrameQueued || disp.frameSubmitted();
+ 			fstat.present(t0, nowMs() - t0, flipped);
+ 			drawn = false;
+--- a/ui/src/scanout.h
++++ b/ui/src/scanout.h
+@@ -7,9 +7,11 @@
+ 
+ namespace banana
+ {
++	struct ScanoutRect { int x0, y0, x1, y1; };
++
+ 	// Fit a logical canvas into a native panel, with clockwise rotation and black borders.
+-	inline void fitScanout(uint8_t* dst, size_t pitch, int width, int height, int rotation,
+-		const uint32_t* src, int sw, int sh)
++	inline size_t fitScanout(uint8_t* dst, size_t pitch, int width, int height, int rotation,
++		const uint32_t* src, int sw, int sh, const ScanoutRect* changed = nullptr)
+ 	{
+ 		bool sideways = rotation == 90 || rotation == 270;
+ 		int ow = sideways ? height : width, oh = sideways ? width : height;
+@@ -43,11 +45,34 @@
+ 			if (at >= 0 && at < span)
+ 				rows[y] = sideways ? sourceX(at, span) : (int)((int64_t)at * sh / span) * sw;
+ 		}
+-		for (int y = 0; y < height; y++)
++		int x0 = 0, y0 = 0, x1 = width, y1 = height;
++		if (changed)
++		{
++			// The caller already initialized the whole buffer with this geometry;
++			// inverse nearest-neighbor spans only touch pixels mapped to damage.
++			// The original forward sampling/rounding is shared with the full copy.
++			auto span = [sw](const std::vector<int>& map, bool sourceY, int lo, int hi, int& begin, int& end)
++			{
++				begin = (int)map.size(); end = 0;
++				for (size_t i = 0; i < map.size(); ++i)
++				{
++					if (map[i] < 0) continue;
++					int at = sourceY ? map[i] / sw : map[i];
++					if (at >= lo && at < hi) { begin = std::min(begin, (int)i); end = (int)i + 1; }
++				}
++			};
++			span(columns, sideways,
++				sideways ? changed->y0 : changed->x0, sideways ? changed->y1 : changed->x1, x0, x1);
++			span(rows, !sideways,
++				sideways ? changed->x0 : changed->y0, sideways ? changed->x1 : changed->y1, y0, y1);
++			if (x0 >= x1 || y0 >= y1) return 0;
++		}
++		for (int y = y0; y < y1; y++)
+ 		{
+ 			auto row = reinterpret_cast<uint32_t*>(dst + (size_t)y * pitch);
+-			for (int x = 0; x < width; x++)
++			for (int x = x0; x < x1; x++)
+ 				row[x] = rows[y] >= 0 && columns[x] >= 0 ? src[(size_t)rows[y] + columns[x]] : 0;
+ 		}
++		return (size_t)(x1 - x0) * (y1 - y0);
+ 	}
+ }
