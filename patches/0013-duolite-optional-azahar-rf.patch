@@ -1,0 +1,11 @@
+diff --git a/buildroot/Config.in b/buildroot/Config.in
+--- a/buildroot/Config.in
++++ b/buildroot/Config.in
+@@ -8,6 +8,7 @@
+ source "$BR2_EXTERNAL_BANANA_PATH/package/qcom-rmtfs/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/mesa3d-adreno/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/peel-duo-display-test/Config.in"
++source "$BR2_EXTERNAL_BANANA_PATH/package/azahar-rf/Config.in"
+ 
+ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-native3ds/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-ntfs-tools/Config.in"

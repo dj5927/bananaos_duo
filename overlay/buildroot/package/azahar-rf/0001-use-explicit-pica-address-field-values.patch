@@ -1,0 +1,35 @@
+Subject: Make the PICA ternary operand types explicit for GCC
+
+Extract the standalone program_analysis.cpp fix from the Duo Lite ROCKNIX
+azahar-rf-sa patch 0099 at 2e7877c916668073f3a42a9ef876df478bf7d266.
+Leave out the unrelated downstream draw-suppression change.
+
+Backport-from: https://github.com/aleksei74/ROCKNIX/tree/2e7877c916668073f3a42a9ef876df478bf7d266
+---
+diff --git a/src/video_core/pica/program_analysis.cpp b/src/video_core/pica/program_analysis.cpp
+--- a/src/video_core/pica/program_analysis.cpp
++++ b/src/video_core/pica/program_analysis.cpp
+@@ -523,9 +523,9 @@
+             const bool inverted = opcode.EffectiveOpCode() == OpCode::Id::MADI;
+             const Source s1 = source(instr.mad.GetSrc1(inverted), 0);
+             const Source s2 = source(instr.mad.GetSrc2(inverted),
+-                                     inverted ? 0 : instr.mad.address_register_index);
++                                     inverted ? 0 : instr.mad.address_register_index.Value());
+             const Source s3 = source(instr.mad.GetSrc3(inverted),
+-                                     inverted ? instr.mad.address_register_index : 0);
++                                     inverted ? instr.mad.address_register_index.Value() : 0);
+             const std::array<u32, 4> pick1 = {static_cast<u32>(swizzle.src1_selector_0.Value()),
+                                               static_cast<u32>(swizzle.src1_selector_1.Value()),
+                                               static_cast<u32>(swizzle.src1_selector_2.Value()),
+@@ -559,9 +559,9 @@
+         const SwizzlePattern swizzle = {swizzles[instr.common.operand_desc_id]};
+         const bool inverted = (opcode.GetInfo().subtype & OpCode::Info::SrcInversed) != 0;
+         const Source s1 = source(instr.common.GetSrc1(inverted),
+-                                 inverted ? 0 : instr.common.address_register_index);
++                                 inverted ? 0 : instr.common.address_register_index.Value());
+         const Source s2 = source(instr.common.GetSrc2(inverted),
+-                                 inverted ? instr.common.address_register_index : 0);
++                                 inverted ? instr.common.address_register_index.Value() : 0);
+         const std::array<u32, 4> pick1 = {static_cast<u32>(swizzle.src1_selector_0.Value()),
+                                           static_cast<u32>(swizzle.src1_selector_1.Value()),
+                                           static_cast<u32>(swizzle.src1_selector_2.Value()),
