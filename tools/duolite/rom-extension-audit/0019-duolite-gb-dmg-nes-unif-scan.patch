@@ -1,0 +1,20 @@
+--- a/system/rootfs/etc/banana/systems.conf
++++ b/system/rootfs/etc/banana/systems.conf
+@@ -51,7 +51,7 @@
+ [gb]
+ name = Game Boy
+ maker = Nintendo
+-ext = gb zip 7z
++ext = gb dmg zip 7z
+ run = /usr/libexec/banana/run-retroarch gambatte %ROM%
+ perf = powersave
+ display = handheld
+@@ -59,7 +59,7 @@
+ [nes]
+ name = Nintendo Entertainment System
+ maker = Nintendo
+-ext = nes zip 7z
++ext = nes unf unif zip 7z
+ run = /usr/libexec/banana/run-retroarch banananes %ROM%
+ perf = powersave
+ display = console
