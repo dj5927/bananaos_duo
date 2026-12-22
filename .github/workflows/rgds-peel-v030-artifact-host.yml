@@ -22,7 +22,7 @@ jobs:
         with:
           persist-credentials: false
           repository: dj5927/BananaLinux
-          ref: d72c5d99c15c5fa79b21d4741a533432f869b612
+          ref: 96674695945c594b13c1bccc3c7d390be1ee89f0
           path: review
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -47,7 +47,7 @@ jobs:
           p="$GITHUB_WORKSPACE/review/docs/review/rgds-peel-v030"
           test -s "$p/rgds-peel-v030-origin-only.patch"
           printf '%s  %s\n' a8ff9466f15072ba5f57de19971cfc7f422c5e36c0016709899ea4633af77f39 "$p/rgds-peel-v030-origin-only.patch" | sha256sum -c
-          printf '%s  %s\n' 2ff040e543f445e21770045ed177aa72bbb7e9c47fff153f1f6209cbf832b716 "$p/repack-rgds-peel-v030.py" | sha256sum -c
+          printf '%s  %s\n' 398fdd7c8ead9a81054a96149c1df823289d54eca124dcf7575d9aea0c55a698 "$p/repack-rgds-peel-v030.py" | sha256sum -c
           git -C baseline apply --check "$p/rgds-peel-v030-origin-only.patch"
           git -C baseline apply "$p/rgds-peel-v030-origin-only.patch"
           test "$(git -C deployment rev-parse HEAD)" = '64b4d461514acc71a15f5930030d4aff8ad9584e'
