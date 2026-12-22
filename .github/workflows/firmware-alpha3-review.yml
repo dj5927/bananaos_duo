@@ -1,0 +1,98 @@
+name: Duo Lite alpha.3 artifact-only integration
+on:
+  push:
+    branches: ['review/duolite-alpha3-artifact-only']
+    paths: [VERSION, .github/workflows/firmware-alpha3-review.yml]
+permissions:
+  contents: read
+concurrency:
+  group: duolite-alpha3-artifact-only
+  cancel-in-progress: false
+jobs:
+  checks:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-artifact-only'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+  build:
+    needs: checks
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-artifact-only'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: recursive
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install bounded review dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends squashfs-tools libdrm-dev
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Confirm exact source and exercise opt-in DRM ownership and N64 gates
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD
+          bash scripts/review-alpha3/preflight.sh "$RUNNER_TEMP/alpha3-host-checks"
+      - name: Restore downloads and compiler cache, never package build trees
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/work/native-dl/*/*.tar.*
+            build/work/native-dl/*/*.zip
+            build/work/native-ccache
+          key: duolite-${{ runner.os }}-${{ hashFiles('sources.json', 'overlay/buildroot/**', 'patches/**') }}
+          restore-keys: duolite-${{ runner.os }}-
+      - name: Build one native candidate and validate factory geometry with exact corresponding sources
+        shell: bash
+        env:
+          JOBS: '4'
+        run: |
+          set +e
+          {
+            sh scripts/build.sh banana-nanods-patch libretro-mupen64plus-next-patch retroarch-patch
+            stage=$?
+            if ((stage == 0)); then make release; else exit "$stage"; fi
+          } 2>&1 | tee "$RUNNER_TEMP/alpha3-build.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if ((status)); then
+            {
+              grep -Ei 'fatal error:|error:|no such file or directory|undefined reference|no space left|patch failed|malformed patch|hash mismatch|checksum mismatch' "$RUNNER_TEMP/alpha3-build.log" | tail -40 || true
+              tail -45 "$RUNNER_TEMP/alpha3-build.log"
+            } > "$RUNNER_TEMP/alpha3-build-failure.txt"
+          fi
+          exit "$status"
+      - name: Verify exact alpha.2 to alpha.3 A/B locally and leave OTA unstaged
+        shell: bash
+        run: |
+          set -euo pipefail
+          stock="$RUNNER_TEMP/alpha2-anchor.update.tar"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-all-errors --max-time 450 \
+            --max-filesize 1241513984 \
+            https://github.com/dj5927/bananaos_duo/releases/download/v0.8.0-alpha.2/banana-duolite-0.8.0-alpha.2.update.tar -o "$stock"
+          python3 -B scripts/review-alpha3/check-artifact.py --stock "$stock" --dist "$PWD/dist" \
+            --stage "$PWD/review-dist" --scratch "$RUNNER_TEMP"
+          test -z "$(find review-dist -maxdepth 1 -type f -name '*.update.tar' -print -quit)"
+          (cd review-dist && sha256sum --strict -c SHA256SUMS-review.txt)
+      - name: Upload bounded failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: duolite-alpha3-review-failure
+          retention-days: 3
+          path: ${{ runner.temp }}/alpha3-build-failure.txt
+          if-no-files-found: ignore
+      - name: Upload factory image and corresponding sources for artifact review only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: duolite-alpha3-review-factory-only
+          compression-level: 0
+          retention-days: 7
+          path: review-dist/*
+          if-no-files-found: error

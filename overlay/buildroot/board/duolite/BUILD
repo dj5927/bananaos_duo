@@ -1,1 +1,1 @@
-Duo Lite regression trial
+post-alpha.2 integration trial
