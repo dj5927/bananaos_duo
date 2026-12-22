@@ -1,0 +1,126 @@
+#!/bin/bash
+# Invoked once on an isolated hosted QA runner, never on a user's installed Duo.
+set -euo pipefail
+proof=$(cd -- "$(dirname -- "$0")" && pwd)
+base_path=$(realpath "$1")
+review_path=$(realpath "$2")
+scratch=$(realpath -m "$3")
+cd "$base_path"
+test "$(git rev-parse HEAD)" = 2cabe0cdd7d4c7372960a8542e97284b9feccabb
+test "$(git -C "$review_path" rev-parse HEAD)" = 42db413a18aa86411335dd721ba3593e4a99204d
+test ! -e build/source && test ! -e "$scratch/out"
+for cmd in bc cpio rsync qemu-aarch64-static readelf git make; do command -v "$cmd"; done
+mkdir -p "$scratch"/{out,logs,downloads,ccache}
+# Mesa Adreno and host Python remain transitive dependencies of the selected
+# package under the production board config: size gate before any download.
+available=$(df -Pk "$scratch" | awk 'END {print $4}')
+test "$available" -ge $((25*1024*1024)) || { echo 'Need at least 25GiB free before package-only build'; exit 1; }
+original_version=$(git hash-object VERSION)
+patch="$review_path/docs/review/duolite-kyuhachi/duo-alpha3-kyuhachi-source-trial.patch"
+printf '%s  %s\n' 1a35eb3ef065e5d5a0774af0e54dac5d71ac52de28a009dea4d994022bf94a38 "$patch" | sha256sum -c
+git apply --check "$patch"; git apply "$patch"
+test "$(git hash-object VERSION)" = "$original_version"
+git diff --exit-code -- VERSION .github/workflows overlay/buildroot/board/duolite
+python3 scripts/prepare.py
+S="$base_path/build/source"
+out="$scratch/out"
+args=(O="$out" BR2_EXTERNAL="$S/buildroot" BR2_DL_DIR="$scratch/downloads" BR2_CCACHE_DIR="$scratch/ccache")
+make -C "$S/.buildroot" "${args[@]}" banana_duolite_defconfig
+! grep -q '^BR2_PACKAGE_BANANA_KYUHACHI=y$' "$out/.config"
+grep -q '^BR2_PACKAGE_LIBRETRO_NP2KAI=y$' "$out/.config"
+grep -q '^BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_STABLE=y$' "$out/.config"
+cp "$out/.config" "$scratch/logs/config.default"
+"$S/.buildroot/utils/config" --file "$out/.config" -e BR2_PACKAGE_BANANA_KYUHACHI
+make -C "$out" "${args[@]}" olddefconfig
+grep -q '^BR2_PACKAGE_BANANA_KYUHACHI=y$' "$out/.config"
+grep -q '^BR2_PACKAGE_LIBRETRO_NP2KAI=y$' "$out/.config"
+grep -q '^BR2_PACKAGE_SDL2_OPENGLES=y$' "$out/.config"
+cp "$out/.config" "$scratch/logs/config.opt-in"
+printf 'Build one native package plus dependency closure only; no firmware targets\n'
+# PARALLEL_JOBS is deliberately low for donor compilation and Mesa/host Python.
+make -C "$out" "${args[@]}" BR2_JLEVEL=2 banana-kyuhachi 2>&1 | tee "$scratch/logs/package.log"
+target="$out/target"
+runtime=usr/lib/banana/kyuhachix/runtime-0.8.1-duolite
+binary="$target/$runtime/kyuhachi-x"
+# ownership.txt sits beneath arm-build/hybrid-diagnostic (not at maxdepth 2).
+built=$(find "$out/build" -path '*/banana-kyuhachi-*/arm-build/hybrid-diagnostic/ownership.txt' -print -quit)
+test -n "$built"
+cp "$built" "$scratch/logs/ownership.txt"
+cp "$(dirname "$built")/link.log" "$scratch/logs/link.log"
+grep -Eq 'objects [1-9][0-9]* audited collisions [0-9]+ unresolved 0 exit 0' "$scratch/logs/package.log"
+test -x "$binary"
+test "$(cat "$target/$runtime/trial-ready")" = kyuhachi-duolite-leased-top-v1
+readelf -hld "$binary" > "$scratch/logs/elf.txt"
+grep -Eq 'Machine: +AArch64' "$scratch/logs/elf.txt"
+! grep -Eq '\((RUNPATH|RPATH)\)' "$scratch/logs/elf.txt"
+sha256sum "$binary" "$target/$runtime/licenses/LICENSE" | tee "$scratch/logs/sha256.txt"
+# Use the package target's loader plus explicit library paths. Audit every
+# resolved path; host libraries are not accepted even if the loader can find them.
+ld="$target/lib/ld-linux-aarch64.so.1"
+test -x "$ld"
+libs="$target/usr/lib:$target/lib"
+for lib in libSDL2-2.0.so.0 libfluidsynth.so.3; do
+  test "$(readlink "$target/$runtime/lib/$lib")" = "/usr/lib/$lib"
+done
+qa=(qemu-aarch64-static -cpu cortex-a72 -L "$target" "$ld" --inhibit-cache --library-path "$libs")
+"${qa[@]}" --list "$binary" | tee "$scratch/logs/target-loader.txt"
+python3 - "$target" "$scratch/logs/target-loader.txt" <<'CHECK'
+import pathlib,re,sys
+root=pathlib.Path(sys.argv[1]).resolve()
+text=pathlib.Path(sys.argv[2]).read_text()
+assert 'not found' not in text
+linked={}
+for line in text.splitlines():
+    m=re.match(r"^\s*(\S+)\s+=>\s+(\S+)",line)
+    if not m: continue
+    name,path=m.groups()
+    if name in ('linux-vdso.so.1','linux-vdso.so.1.1'):
+        continue
+    # Some loaders display their own interpreter name rooted at /lib.
+    if name=='ld-linux-aarch64.so.1' and path=='/lib/'+name:
+        path=str(root/path.lstrip('/'))
+    assert pathlib.Path(path).resolve(strict=True).is_relative_to(root),line
+    linked[name]=path
+assert {'libSDL2-2.0.so.0','libfluidsynth.so.3'}<=linked.keys(),linked
+CHECK
+# Do not mount /dev, enter a GPU namespace or add a ROM. Fixture opens its own memfd.
+toolchain=$(find "$out/host/bin" -maxdepth 1 -name 'aarch64-*-linux-gnu-gcc' -print -quit)
+test -n "$toolchain"
+# Linux UAPI is normally staged under libdrm/{drm.h,drm_mode.h}; the
+# archived fixture uses drm/ filenames. Use only verified staged headers.
+staging="$out/staging"
+hdr="$(find -L "$staging/usr/include" -name drm_mode.h -type f -print -quit)"
+test -n "$hdr"
+mkdir -p "$scratch/include" "$target/qa"
+ln -s "$(dirname "$hdr")" "$scratch/include/drm"
+for f in lease-guard lease-sim; do
+  "$toolchain" -std=c11 -D_GNU_SOURCE -O2 -rdynamic -I"$scratch/include" \
+      -I"$staging/usr/include/SDL2" "$proof/$f.c" -ldl -o "$target/qa/$f"
+  "${qa[@]}" "$target/qa/$f" | tee "$scratch/logs/$f.txt"
+done
+grep -q '1 modeset, 0 full-master claims' "$scratch/logs/lease-sim.txt"
+grep -q 'not an active DRM lease; inherited descriptor preserved' "$scratch/logs/lease-guard.txt"
+# The stock launcher accepts an existing .hdi path. This text fixture is not an
+# image or firmware; video must refuse the deliberately absent DRM lease before
+# gameplay. The exact AArch64 binary is run with immediate symbol resolution.
+printf 'synthetic reject-only fixture; not a PC98 disk image\n' > "$target/qa/reject.hdi"
+set +e
+timeout 20 env -u BANANA_DRM_LEASE_FD LD_BIND_NOW=1 SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=offscreen \
+  EGL_PLATFORM=surfaceless BANANA_KYUHACHI_DIRECT=1 BANANA_SDL_LEASED_TOP=1 \
+  SDL_BANANA_PANELS=top SDL_BANANA_TOP=DSI-1 SDL_BANANA_TOP_ROTATION=270 \
+  "${qa[@]}" "$binary" --gamefile "$target/qa/reject.hdi" --out "$target/qa" --savedir "$target/qa" \
+  > "$scratch/logs/native-refusal.txt" 2>&1
+status=$?
+set -e
+test "$status" -ne 0 && test "$status" -ne 124
+grep -q 'leased top requires one inherited DRM lease' "$scratch/logs/native-refusal.txt"
+! grep -Eiq 'symbol lookup error|error while loading shared libraries' "$scratch/logs/native-refusal.txt"
+make -C "$out" "${args[@]}" banana-kyuhachi-legal-info 2>&1 | tee "$scratch/logs/legal-info.log"
+test -f "$out/legal-info/manifest.csv"
+grep -i 'kyuhachi' "$out/legal-info/manifest.csv" > "$scratch/logs/legal-manifest-package.txt"
+if [ "${KYUHACHI_GUEST_SMOKE:-0}" = 1 ]; then
+  package_src=$(dirname "$(dirname "$(dirname "$built")")")
+  python3 "$proof/guest.py" "$target" "$binary" "$package_src/tests/guest-input.asm" "$scratch/guest" 2>&1 |
+      tee "$scratch/logs/guest.txt"
+fi
+echo 'Package smoke passes: ARM ELF + exact target loader + synthetic top lease + ROM-free refusal. No game/hardware play claim.'

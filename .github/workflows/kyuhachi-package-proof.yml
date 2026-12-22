@@ -1,0 +1,49 @@
+name: Duo Lite Kyuhachi package-only proof
+on:
+  push:
+    branches: ['review/duolite-kyuhachi-package-only']
+    paths: ['.github/workflows/kyuhachi-package-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: duolite-kyuhachi-package-only
+  cancel-in-progress: false
+jobs:
+  package-only:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-kyuhachi-package-only'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: proof
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: recursive
+          ref: 2cabe0cdd7d4c7372960a8542e97284b9feccabb
+          path: base
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 42db413a18aa86411335dd721ba3593e4a99204d
+          path: source-review
+      - name: Stock Buildroot host tool prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio python3-dev swig libgnutls28-dev file wget curl xz-utils bzip2 patch perl texinfo time gawk libncurses-dev bsdextrautils qemu-user-static nasm
+      - name: Build and inspect package only
+        env:
+          CCACHE_MAXSIZE: 2G
+          KYUHACHI_GUEST_SMOKE: '0'
+        run: |
+          bash proof/docs/review/duolite-kyuhachi-hosted/verify.sh "$GITHUB_WORKSPACE/base" "$GITHUB_WORKSPACE/source-review" "$RUNNER_TEMP/kyuhachi-package-proof"
+      - name: Record text proof only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kyuhachi-arm64-package-proof
+          retention-days: 7
+          if-no-files-found: ignore
+          path: ${{ runner.temp }}/kyuhachi-package-proof/logs/
