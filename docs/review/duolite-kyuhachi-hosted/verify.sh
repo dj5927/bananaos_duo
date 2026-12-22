@@ -155,17 +155,28 @@ test "$toolchain" = "$out/host/bin/$name" && test -x "$toolchain" || exit 84
 case "$("$toolchain" -dumpmachine)" in aarch64*-linux*) ;; *) exit 84 ;; esac
 { printf 'TARGET_CC=%s\n' "$name"; "$toolchain" -dumpmachine; "$toolchain" -dumpfullversion; } \
   | tee "$scratch/logs/compiler.txt"
-# Linux UAPI is normally staged under libdrm/{drm.h,drm_mode.h}; the
-# archived fixture uses drm/ filenames. Use only verified staged headers.
-staging="$out/staging"
+# A package-only target does not run staging-finalize or create out/staging.
+# Select the actual build-time STAGING_DIR, not a guessed symlink.
+# QEMU still uses only the validated target runtime tree above.
+staging="$(make -s --no-print-directory -C "$out" "${args[@]}" printvars VARS=STAGING_DIR |
+  sed -n 's/^STAGING_DIR=//p')"
+compiler_sysroot="$("$toolchain" -print-sysroot)"
+staging="$(realpath -e -- "$staging")"
+compiler_sysroot="$(realpath -e -- "$compiler_sysroot")"
+case "$staging" in "$out"/host/*/sysroot) ;; *) exit 86 ;; esac
+test "$staging" = "$compiler_sysroot"
+test -d "$staging/usr/include/SDL2"
 hdr="$(find -L "$staging/usr/include" -name drm_mode.h -type f -print -quit)"
 test -n "$hdr"
+{ printf 'STAGING_DIR=%s\n' "$staging"; printf 'DRM_UAPI=%s\n' "$hdr"; } |
+  tee "$scratch/logs/header-sysroot.txt"
 mkdir -p "$scratch/include" "$target/qa"
 ln -s "$(dirname "$hdr")" "$scratch/include/drm"
 for f in lease-guard lease-sim; do
   "$toolchain" -std=c11 -D_GNU_SOURCE -O2 -rdynamic -I"$scratch/include" \
-      -I"$staging/usr/include/SDL2" "$proof/$f.c" -ldl -o "$target/qa/$f"
-  "${qa[@]}" "$target/qa/$f" | tee "$scratch/logs/$f.txt"
+      -I"$staging/usr/include/SDL2" "$proof/$f.c" -ldl -o "$target/qa/$f" \
+      2>&1 | tee "$scratch/logs/$f-compile.txt"
+  "${qa[@]}" "$target/qa/$f" 2>&1 | tee "$scratch/logs/$f.txt"
 done
 grep -q '1 modeset, 0 full-master claims' "$scratch/logs/lease-sim.txt"
 grep -q 'not an active DRM lease; inherited descriptor preserved' "$scratch/logs/lease-guard.txt"
