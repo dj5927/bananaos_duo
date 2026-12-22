@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Existing isolated Wayland environment only. No KMS lease or session takeover.
+set -eu
+[ "${DUO_AZAHAR_RF_QA:-}" = 1 ] || exit 78
+[ "$#" -le 1 ] || exit 64
+[ -z "${BANANA_DRM_LEASE_FD+x}${WAYLAND_SOCKET+x}" ] || exit 78
+case "${XDG_RUNTIME_DIR:-}" in /*) ;; *) exit 78;; esac
+case "${WAYLAND_DISPLAY:-}" in ""|*/*|.|..) exit 78;; esac
+[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] || exit 78
+case "${DUO_RF_QA_STATE:-}" in /*) ;; *) exit 78;; esac
+[ -d "$DUO_RF_QA_STATE" ] || exit 78
+if [ "$#" -eq 1 ]; then
+    case "$1" in /*) ;; *) exit 64;; esac
+    [ -f "$1" ] && [ -r "$1" ] || exit 66
+fi
+umask 077
+run=$(mktemp -d "$DUO_RF_QA_STATE/azahar-rf.XXXXXX")
+export HOME="$run" XDG_CONFIG_HOME="$run/config"
+export XDG_DATA_HOME="$run/data" XDG_CACHE_HOME="$run/cache" XDG_STATE_HOME="$run/state"
+export QT_QPA_PLATFORM=wayland QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+# Do not inherit Android, ROCKNIX launch-tuning or saved system state.
+unset SDL_VIDEODRIVER SDL_BANANA_PANELS SDL_BANANA_READBACK EGL_PLATFORM
+unset ROCKNIX_AZAHAR_RF_NCE AZAHAR_RF_MK7_GPU_COPY
+exec /usr/bin/azahar-rf "$@"

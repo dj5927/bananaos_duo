@@ -1,0 +1,13 @@
+config BR2_PACKAGE_AZAHAR_RF
+	bool "Azahar RF (Duo Lite experimental standalone)"
+	depends on BR2_BANANA_DUOLITE && BR2_aarch64
+	depends on BR2_PACKAGE_QT6BASE_WIDGETS && BR2_PACKAGE_QT6BASE_CONCURRENT
+	depends on BR2_PACKAGE_QT6BASE_DBUS && BR2_PACKAGE_QT6MULTIMEDIA && BR2_PACKAGE_QT6WAYLAND
+	depends on BR2_PACKAGE_VULKAN_LOADER
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_SDL2
+	select BR2_PACKAGE_ZLIB
+	help
+	  Build the pinned Azahar RF Qt frontend for isolated development.
+	  This does not change the default 3DS core or register a Ports entry.
+	  A working Wayland presentation environment is still required.

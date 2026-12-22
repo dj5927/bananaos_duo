@@ -1,0 +1,2 @@
+# Apply only to a disposable Duo SDK configuration with Qt and Vulkan enabled.
+BR2_PACKAGE_AZAHAR_RF=y
