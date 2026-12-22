@@ -61,6 +61,7 @@ done
 run 20 -E "WAYLAND_DISPLAY=$socket" -E QT_QPA_PLATFORM=wayland \
     -E WAYLAND_DEBUG=1 -E QT_DEBUG_PLUGINS=1 /qa/widget >"$logs/widget.log" 2>&1
 grep -F 'DUOLITE_QT6_WAYLAND_OK qpa=wayland xdg_surface=exposed widget_pixels=48 qt=6.12.1 modules=gui-private,concurrent,dbus,multimedia' "$logs/widget.log"
-grep -E 'loaded library.*libqwayland[^/]*\.so' "$logs/widget.log"
+# Qt 6.12 logs the target library path before the exact loaded action.
+grep -Fx 'qt.core.library: "/usr/lib/qt6/plugins/platforms/libqwayland.so" loaded library' "$logs/widget.log"
 grep -E 'xdg_surface[@#][0-9]+\.configure\(' "$logs/widget.log"
 printf '%s\n' 'QT6121_HOSTED_RUNTIME_OK qemu=arm64 drm=no moc=ok rcc=ok compositor_readback=not_tested'
