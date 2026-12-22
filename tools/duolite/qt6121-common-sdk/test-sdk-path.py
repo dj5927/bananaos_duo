@@ -114,5 +114,52 @@ esac
             sdk.locate_toolchain(self.out)
 
 
+class PackageVersionLayout(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name).resolve()
+        base = self.root / "lib/cmake/Qt6"
+        base.mkdir(parents=True)
+        self.wrapper = base / "Qt6ConfigVersion.cmake"
+        self.impl = base / "Qt6ConfigVersionImpl.cmake"
+        self.normal = 'set(__qt_version_base_impl_file\n    "$' + \
+                      '{CMAKE_CURRENT_LIST_DIR}/Qt6ConfigVersionImpl.cmake")\n' + \
+                      'include($' + '{__qt_version_base_impl_file})\n'
+        self.wrapper.write_text(self.normal)
+        self.impl.write_text('set(PACKAGE_VERSION "6.12.1")\n')
+
+    def test_qt_wrapper_and_cmake_generated_architecture_annotation(self):
+        self.impl.write_text(self.impl.read_text() + 'set(PACKAGE_VERSION "$' +
+                             '{PACKAGE_VERSION} ($' + '{installedBits}bit)")\n')
+        sdk.cmake_module(self.root, "")
+
+    def test_wrong_missing_or_multiple_authoritative_versions(self):
+        for content in ('set(PACKAGE_VERSION "6.11.3")\n',
+                        'set(PACKAGE_VERSION "6.12.10")\n',
+                        self.impl.read_text()*2):
+            self.impl.write_text(content)
+            with self.assertRaises(ValueError):
+                sdk.cmake_module(self.root, "")
+        self.impl.unlink()
+        with self.assertRaises(ValueError):
+            sdk.cmake_module(self.root, "")
+
+    def test_wrong_target_duplicate_wrapper_or_symlink_rejected(self):
+        for alternate in (self.normal.replace("/Qt6ConfigVersionImpl.cmake", "/../Qt6ConfigVersionImpl.cmake"),
+                          self.normal.replace("/Qt6ConfigVersionImpl.cmake", "/Qt6GuiConfigVersionImpl.cmake"),
+                          self.normal*2):
+            self.wrapper.write_text(alternate)
+            with self.assertRaises(ValueError):
+                sdk.cmake_module(self.root, "")
+        self.wrapper.write_text(self.normal)
+        alternate = self.impl.with_name("hidden-or-obsolete.cmake")
+        alternate.write_bytes(self.impl.read_bytes())
+        self.impl.unlink()
+        self.impl.symlink_to(alternate)
+        with self.assertRaises(ValueError):
+            sdk.cmake_module(self.root, "")
+
+
 if __name__ == "__main__":
     unittest.main()

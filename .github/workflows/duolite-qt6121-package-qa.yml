@@ -54,6 +54,7 @@ jobs:
       - name: Check tool contract before Qt packages and ARM Wayland client
         id: package-qa
         run: |
+          python3 -B tools/duolite/qt6121-common-sdk/test-sdk-path.py
           bash tools/duolite/qt6121-common-sdk/build-qa.sh "$GITHUB_WORKSPACE/duo-source" "$RUNNER_TEMP/qt6121-work" "$RUNNER_TEMP/qt6121-logs"
       - name: Save public Qt source archives only
         if: always() && steps.package-qa.outputs.cache_ready == '1' && steps.qt-source-restore.outputs.cache-hit != 'true'

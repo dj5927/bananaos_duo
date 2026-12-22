@@ -39,9 +39,44 @@ def elf(path, machine):
 
 
 def cmake_module(prefix, name):
-    p = path_in(prefix, [f"lib/cmake/Qt6{name}/Qt6{name}ConfigVersion.cmake"])
-    if not re.search(r'set\(PACKAGE_VERSION "6\.12\.1"\)', p.read_text()):
-        raise ValueError(f"CMake Qt {name or 'root'} version mismatch: {p.name}")
+    module = f"Qt6{name}"
+    base = f"lib/cmake/{module}/{module}"
+    p = path_in(prefix, [base + "ConfigVersion.cmake"])
+    if p.is_symlink() or p.resolve() != prefix.resolve() / (base + "ConfigVersion.cmake"):
+        raise ValueError(f"ambiguous Qt package version path: {p.name}")
+
+    # Qt 6.12 normally emits its official wrapper around the version literal.
+    stmt = re.compile(r'(?m)^[ \t]*set[ \t]*\([ \t]*PACKAGE_VERSION\b[^\r\n]*\)[ \t]*$')
+    write = re.compile(r'(?im)^[ \t]*set[ \t]*\([ \t]*PACKAGE_VERSION\b')
+    exact = re.compile(r'^set[ \t]*\([ \t]*PACKAGE_VERSION[ \t]+"'
+                       + re.escape(VERSION) + r'"[ \t]*\)$')
+    word = r'__qt_version_base_impl_file'
+    wrapper = p.read_text()
+    inc = re.findall(r'(?m)^[ \t]*include\(\$\{__qt_version_base_impl_file\}\)[ \t]*$',wrapper)
+    impl_name = module + "ConfigVersionImpl.cmake"
+    sibling = p.with_name(impl_name)
+    def verified_version(body):
+        values = [s.strip() for s in stmt.findall(body)]
+        # CMake's genuine generated Impl adds one architecture-mismatch
+        # decoration; this is not a second authoritative version literal.
+        bit_mismatch = 'set(PACKAGE_VERSION "$' + '{PACKAGE_VERSION} ($' + '{installedBits}bit)")'
+        if len(values) != len(write.findall(body)):
+            return False
+        return (len(values) in (1, 2) and exact.fullmatch(values[0]) is not None
+                and (len(values) == 1 or values[1] == bit_mismatch))
+    if write.search(wrapper):
+        if not sibling.exists() and not sibling.is_symlink() and not inc and verified_version(wrapper):
+            return
+    else:
+        assignments = re.findall(r'(?m)^[ \t]*set[ \t]*\([ \t]*' + word
+                                 + r'[ \t\r\n]+"([^"\r\n]+)"[ \t]*\)[ \t]*$',wrapper)
+        expected = "$" + "{CMAKE_CURRENT_LIST_DIR}/" + impl_name
+        if assignments == [expected] and len(inc) == 1 and len(re.findall(
+                r'(?im)^[ \t]*set[ \t]*\([ \t]*' + word + r'\b',wrapper)) == 1:
+            b = path_in(prefix,[base + "ConfigVersionImpl.cmake"])
+            if not b.is_symlink() and b.resolve() == p.resolve().parent / impl_name and verified_version(b.read_text()):
+                return
+    raise ValueError(f"CMake Qt {name or 'root'} version mismatch or ambiguous wrapper: {p.name}")
 
 
 def locate_toolchain(out):
