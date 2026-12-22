@@ -1,0 +1,62 @@
+# Review draft; no workflow installed until this file is placed at the named path.
+name: Duo Lite Qt 6.11.3 package-only runtime QA
+on:
+  push:
+    branches: ['review/duolite-qt6113-runtime-qa']
+    paths: ['.github/workflows/duolite-qt6113-runtime-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: qt6113-package-only-runtime-qa
+  cancel-in-progress: false
+jobs:
+  package-only:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-qt6113-runtime-qa'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 320
+    env:
+      DUO_QT6113_INTERNAL_QA: '1'
+      # Host translation tools only when the reviewer explicitly changes this to '1'.
+      DUO_QT6113_HOST_LINGUIST: '0'
+      DUO_QT6113_JOBS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: dj5927/bananaos_duo
+          ref: 232860e8adfcc3e77dfda7886c162dcc9974eb77
+          path: duo-source
+          submodules: recursive
+          persist-credentials: false
+      - name: Check ephemeral GitHub-hosted disk budget
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          df -h "$RUNNER_TEMP"
+          free=$(df --output=avail -k "$RUNNER_TEMP" | tail -1 | tr -d ' ')
+          if [[ "$free" -lt 41943040 ]]; then
+            # Same unrelated SDK directories as existing Duo firmware artifact QA.
+            # Fixed paths on the ephemeral hosted machine only; no checkout/home deletion.
+            sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          fi
+          df -h "$RUNNER_TEMP"
+      - name: Install bounded official runner tooling
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=40 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=40 install -y \
+            build-essential patch gzip bzip2 perl tar cpio unzip rsync file bc wget curl \
+            ca-certificates python3 git make libncurses-dev libssl-dev qemu-user-static \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config xz-utils
+      - name: Build and test Qt packages only
+        run: |
+          bash tools/duolite/qt6113-runtime-qa/build-qt6113-qa.sh "$GITHUB_WORKSPACE/duo-source" "$RUNNER_TEMP/qt6113-work" "$RUNNER_TEMP/qt6113-logs"
+      - name: Preserve diagnostics only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qt6113-package-only-logs
+          path: ${{ runner.temp }}/qt6113-logs/
+          retention-days: 3
+          if-no-files-found: warn
