@@ -1,0 +1,100 @@
+--- a/ui/src/wifi.h
++++ b/ui/src/wifi.h
+@@ -21,9 +21,11 @@
+ 			bool unsupported = false;	// enterprise (802.1X) or WEP: wifi.conf by hand
+ 			bool saved = false;			// in wifi.conf already
+ 			bool current = false;		// the one connected now
++			unsigned bandsSeen = 0; // visible matching security profile, not the connected band
+ 			int bars() const { return dbm >= -55 ? 3 : dbm >= -67 ? 2 : dbm >= -78 ? 1 : 0; }
+ 		};
+ 
++		std::string bandLabel(unsigned mask);
+ 		// wpa_cli scan_results: one per name (the strongest), hidden ones left out, strongest first
+ 		std::vector<Network> parseScan(const std::string& results);
+ 		// wpa_cli's escaped SSIDs (\xNN, \\, \") back to bytes
+--- a/ui/src/wifi.cpp
++++ b/ui/src/wifi.cpp
+@@ -1,6 +1,8 @@
+ #include "wifi.h"
+ #include <algorithm>
+ #include <cctype>
++#include <charconv>
++#include <tuple>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <fstream>
+@@ -38,9 +40,30 @@
+ 			return r;
+ 		}
+ 
++		static unsigned freqBand(const std::string& value)
++		{
++			int mhz = 0;
++			const char* end = value.data() + value.size();
++			auto r = std::from_chars(value.data(), end, mhz);
++			if (r.ec != std::errc() || r.ptr != end) return 0;
++			return mhz >= 2400 && mhz <= 2500 ? 1u : mhz >= 5000 && mhz < 5925 ? 2u :
++			       mhz >= 5925 && mhz <= 7125 ? 4u : 0u;
++		}
++
++		std::string bandLabel(unsigned mask)
++		{
++			std::string out;
++			const char* names[] = { "2.4", "5", "6" };
++			for (unsigned i = 0; i < 3; ++i) if (mask & (1u << i))
++				out += (out.empty() ? "" : "/") + std::string(names[i]);
++			return out.empty() ? out : out + " GHz";
++		}
++
+ 		std::vector<Network> parseScan(const std::string& results)
+ 		{
+ 			std::map<std::string, Network> best;
++			std::map<std::tuple<std::string, bool, bool, bool>, unsigned> bands;
++			auto choice = [](const Network& n) { return std::make_tuple(n.ssid, n.secured, n.saeOnly, n.unsupported); };
+ 			std::istringstream in(results);
+ 			std::string ln;
+ 			while (std::getline(in, ln))
+@@ -66,6 +89,7 @@
+ 				if (fl.find("EAP") != std::string::npos || fl.find("WEP") != std::string::npos || fl.find("OWE") != std::string::npos)
+ 					n.unsupported = true;
+ 				else if (psk || sae) { n.secured = true; n.saeOnly = sae && !psk; }
++				bands[choice(n)] |= freqBand(f[1]);
+ 				// one row a name: the strongest access point's, but one with a password before one without (a network
+ 				// of the same name with none, nearer, isn't the one a saved password is for: its row said "Saved", and A
+ 				// put an open network in the saved one's place)
+@@ -73,7 +97,11 @@
+ 				if (it == best.end() || (n.secured != it->second.secured ? n.secured : it->second.dbm < n.dbm)) best[n.ssid] = n;
+ 			}
+ 			std::vector<Network> r;
+-			for (auto& kv : best) r.push_back(kv.second);
++			for (auto& kv : best)
++			{
++				kv.second.bandsSeen = bands[choice(kv.second)];
++				r.push_back(kv.second);
++			}
+ 			std::stable_sort(r.begin(), r.end(), [](const Network& x, const Network& y) { return x.dbm > y.dbm; });
+ 			return r;
+ 		}
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -5289,6 +5289,20 @@
+ 			right -= 10;
+ 			if (n.secured || n.unsupported) { right -= 12; lock(right, y + 19, c); right -= 12; }
+ 			std::string tag = n.current ? "Connected" : n.ssid == joining ? "Joining" : n.saved ? "Saved" : "";
++			// A separate badge preserves localized status text and never
++			// describes the actual connected band.
++			const std::string foundBands = wifi::bandLabel(n.bandsSeen);
++			if (!foundBands.empty())
++			{
++				AsNamed raw(*this);
++				const float bw = text(foundBands, true, 15, 0, 0, c, false, 0, true);
++				if (right - bw - 12.f > 250.f)
++				{
++					right -= bw;
++					text(foundBands, true, 15, right, y + 18, c);
++					right -= 12.f;
++				}
++			}
+ 			if (!tag.empty())
+ 			{
+ 				float tw = text(tag, true, 17, 0, 0, c, false, 0, true);
