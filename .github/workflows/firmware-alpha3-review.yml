@@ -2,7 +2,7 @@ name: Duo Lite alpha.3 qualified non-Qt review
 on:
   push:
     branches: ['review/duolite-alpha3-qualified-nonqt']
-    paths: [VERSION, .github/workflows/firmware-alpha3-review.yml]
+    paths: [VERSION, .github/workflows/firmware-alpha3-review.yml, tests/test-emulator-settings.py, patches/0025-duolite-verify-bananafront-top-lease-fixture.patch]
 permissions:
   contents: read
 concurrency:

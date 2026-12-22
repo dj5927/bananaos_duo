@@ -1,7 +1,7 @@
 {
   "baseline": "2cabe0cdd7d4c7372960a8542e97284b9feccabb",
   "paths": {
-    ".github/workflows/firmware-alpha3-review.yml": "449a956f8af8d642a657d87ba768990155e4a2efa26078d3140dea4e9c6658f5",
+    ".github/workflows/firmware-alpha3-review.yml": "be8cb550c65801763ba4f7a131c4b40b84bbafef198e8c63be8b63abbf670d26",
     "Makefile": "4168448b9bdcd2c9c3b8f3217bd37d60917778636fb024a494df3356678c8700",
     "docs/DUO-ALPHA3-ARTIFACT.ko.md": "30ec170de1ce1087aa49eaf32d12f92507454fab124e394f5468292de8e4b56b",
     "docs/DUO-ALPHA3-GAME-HANDOFF.md": "13d55910c679645728ec4c7b2cd3737f7d2099e3b3d5982e7246a88368364cbc",
@@ -37,6 +37,7 @@
     "patches/0022-duolite-independent-home-and-library.patch": "f0ebbd4af01c936930b5aad920abfc22d05a5d08431e8c2804ee2d850eb55fac",
     "patches/0023-duolite-pce-system-card-picker.patch": "47ab2689302ed1520832cb8ecdf977c74968c0b58ad41e0e0a3300570e2e41f3",
     "patches/0024-duolite-bananafront-top-lease-routing.patch": "bb12848bf73558a37091fd9aabc3dde4bbfa18c3fc2dc84135739e0b1b61801d",
+    "patches/0025-duolite-verify-bananafront-top-lease-fixture.patch": "c1249267a63683ba4a7c5e69f759c52c1442889fa8ce04223ce17d6a7f110df7",
     "patches/9999-duolite-wifi-scan-id.patch": "c39acb47264e10a1c3174f02b1b6704f0bc21878b5185a2760eef368c8aafa05",
     "patches/9999-duolite-wifi-status.patch": "8a8acec3c92750e65b2c81648d9daebc27790ad9df027be0327425e62eb07745",
     "scripts/review-alpha3/check-artifact.py": "67f432ac031a3a375f2ab801beb518973a35f274108065fe5a6c4c8283d1e5ad",
@@ -47,6 +48,7 @@
     "tests/test-duolite-pce-card-launch.py": "4945ce45cf6d514cc08578b5baa23d6afe27dc8b70c4c9f781751362c56954ad",
     "tests/test-duolite-ra-face-layout.py": "908e8e2c887665efefe175203bda72a24b3106816821a783978101212724d6a2",
     "tests/test-duolite-sftp-package.py": "c677aa9a687e2d3f7b35955939bee81be240f040304073e85059daee63f3d66e",
+    "tests/test-emulator-settings.py": "2e647128a98358bdcb09d14260a18e423c5f24bdc55dd08b8ae219d25475254c",
     "tests/test-n64-scene-pacing.py": "137a0fdd7e5658e4e617236c0358d2edcc8a224903f941762a445ce7653549fe",
     "tests/test-ota-refresh.py": "1324b9a8cc80bfa4e799bc204f43a71000a6c82822106f67bbc7989437b5a37b",
     "tests/test-pce-cd-iso-registry.py": "073f2c3cf120dee1b025266146e48a7f8d90692512c52162303fe5399ade1bb1",

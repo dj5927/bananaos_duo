@@ -45,27 +45,58 @@ class EmulatorSettings(unittest.TestCase):
 
             def run(system):
                 cfg.write_text('existing_profile = "kept"\n')
-                subprocess.run(['sh', '-eu', '-c',
-                                '. "$1"; duolite_ra_controls "$2" "$3" "$4" "$5" "$6"',
+                before = card.read_bytes(), defaults.read_bytes()
+                result = subprocess.run(['sh', '-eu', '-c',
+                                'export BANANA_DUOLITE_FACE_LAYOUT=xbox; . "$1"; '
+                                'duolite_ra_controls "$2" "$3" "$4" "$5" "$6"; '
+                                'printf "%s" "${BANANA_DUOLITE_FACE_LAYOUT:-unset}"',
                                 'controls-test', str(HELPER), str(cfg), str(commands),
-                                system, str(card), str(defaults)], check=True)
-                return cfg.read_text()
+                                system, str(card), str(defaults)], check=True, capture_output=True, text=True)
+                self.assertEqual(before, (card.read_bytes(), defaults.read_bytes()))
+                return cfg.read_text(), result.stdout
 
-            text = run('psp')
+            def no_face_binds(text):
+                self.assertNotRegex(text, r'(?m)^input_player1_[abxy]_(?:btn|axis)\s*=')
+
+            text, face_layout = run('psp')
             self.assertEqual(commands.read_text(), 'l2 SAVE_STATE\nl3 PAUSE_TOGGLE\nr3 -\n')
             self.assertIn('input_player1_l2_axis = "+30"', text)
             self.assertIn('input_player1_l3_btn = "32"', text)
             self.assertNotIn('input_player1_r2_', text)  # Game's own overrides default FF.
-            self.assertIn('input_player1_a_btn = "1"', text)
-            self.assertIn('input_player1_b_btn = "0"', text)
+            # With forced layouts, ABXY is handled at gameplay input, not in the
+            # temporary config that both RetroArch menus and in-game input read.
+            self.assertEqual(face_layout, 'nintendo')
+            no_face_binds(text)
             self.assertTrue(text.startswith('existing_profile = "kept"\n'))
-            run('wii')
+            text, face_layout = run('wii')
             self.assertEqual(commands.read_text(), 'r2 LOAD_STATE\n')  # No stale PSP commands.
-            run('')
+            self.assertEqual(face_layout, 'nintendo')
+            no_face_binds(text)
+            text, face_layout = run('')
             self.assertFalse(commands.exists())
+            self.assertEqual(face_layout, 'unset')  # Parent environment cannot leak into standalone menus.
+            no_face_binds(text)
+
+            card.write_bytes(originals[0] + b'face_layout = xbox\n')
+            text, face_layout = run('psp')
+            self.assertEqual(face_layout, 'xbox')
+            no_face_binds(text)
+
+            card.write_bytes(originals[0] + b'face_layout = individual\n')
+            text, face_layout = run('psp')
+            self.assertEqual(face_layout, 'unset')
+            for bind in ('a_btn = "1"', 'b_btn = "0"', 'x_btn = "3"', 'y_btn = "2"'):
+                self.assertIn('input_player1_' + bind, text)  # Historic A/B passthrough.
+            card.write_bytes(card.read_bytes() + b'ra_swap_xy.psp = off\n')
+            text, face_layout = run('psp')
+            self.assertEqual(face_layout, 'unset')
+            self.assertIn('input_player1_a_btn = "1"', text)
+            self.assertNotRegex(text, r'(?m)^input_player1_[xy]_btn\s*=')
             card.write_text('')
-            text = run('psp')
+            text, face_layout = run('psp')
             self.assertEqual(commands.read_text(), 'r2 FAST_FORWARD\n')  # Template fallback.
+            self.assertEqual(face_layout, 'nintendo')
+            no_face_binds(text)
             self.assertIn('input_player1_r2_axis = "+31"', text)
             self.assertEqual(defaults.read_bytes(), originals[1])
             # The helper must never write the saved card configuration.

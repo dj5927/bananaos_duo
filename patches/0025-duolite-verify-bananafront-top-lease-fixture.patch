@@ -1,0 +1,74 @@
+--- a/tools/duolite/test-bananafront-opt-in.py
++++ b/tools/duolite/test-bananafront-opt-in.py
+@@ -1,5 +1,6 @@
+ #!/usr/bin/env python3
+ """Exact prepared shell route with no real card, DRM or games."""
++import fcntl
+ import os
+ from pathlib import Path
+ import re
+@@ -7,7 +8,7 @@
+ from tempfile import TemporaryDirectory
+ 
+ source=Path(__file__).resolve().parents[2]/'system/rootfs/usr/libexec/banana'
+-with TemporaryDirectory(prefix='duo-bf-policy-') as d:
++with TemporaryDirectory(prefix='duo-bf-policy-') as d, open('/dev/null', 'rb') as descriptor:
+     root=Path(d)
+     def put(rel,value='',executable=False):
+         p=root/rel
+@@ -34,17 +35,26 @@
+     put('usr/bin/bananafront','#!/bin/sh\n[ "$1" = --duo-display-probe ] || exit 5\n'
+                             'printf "%s\\n" "$BANANAFRONT_DUOLITE_PORTRAIT" >> "$WITNESS"\nexit "${PROBE_RC:-0}"\n',True)
+     witness=root/'probe.called'
+-    env=os.environ|{'BANANA_TOP':'DSI-1','BANANA_TOP_ROTATION':'270','WITNESS':str(witness)}
++    fifo=root/'ra-private-cmd'
++    os.mkfifo(fifo, 0o600)
++    # The fixture exercises the launcher's FD/FIFO checks, not actual DRM.
++    # The stub frontend is the only consumer of this deliberately fake FD.
++    held=fcntl.fcntl(descriptor.fileno(), fcntl.F_DUPFD_CLOEXEC, 64)
++    env=os.environ|{'BANANA_TOP':'DSI-1','BANANA_TOP_ROTATION':'270','WITNESS':str(witness),
++                    'BANANA_RA_CMD':str(fifo),'BANANA_DRM_LEASE_FD':str(held)}
+     rom='Fixture game with spaces.gba'
+     count=0
+-    def check(front='auto',output='RETROARCH',calls=0,status=0,core='mgba',system='gba',**over):
++    def check(front='auto',output='RETROARCH',calls=0,status=0,core='mgba',system='gba',
++              inherit=True,reason=None,**over):
+         global count
+         cfg.write_text(f'ra_frontend = {front}\n')
+         witness.unlink(missing_ok=True)
+         before=[p.read_bytes() for p in (cfg,card)]
+         r=subprocess.run([run,core,rom],env=env|{'BANANA_SYSTEM':system}|over,
+-                         capture_output=True,text=True,timeout=4)
++                         capture_output=True,text=True,timeout=4,pass_fds=(held,) if inherit else ())
+         assert r.stdout.startswith(output) and r.returncode==status,(r.stdout,r.stderr,r.returncode)
++        if reason is not None:
++            assert reason in r.stderr, (reason,r.stdout,r.stderr)
+         assert (witness.read_text().splitlines() if witness.exists() else [])==['1']*calls
+         assert before==[p.read_bytes() for p in (cfg,card)]
+         count+=1
+@@ -57,10 +67,17 @@
+     check('bananafront_duo_test',core='mupen64plus_next',system='n64')
+     check('bananafront_duo_test',core='parallel_n64',system='n64')
+     check('bananafront_duo_test',core='dosbox_pure',system='dos')
+-    check('bananafront_duo_test',BANANA_TOP_ROTATION='0')
++    check('bananafront_duo_test',reason='wrong-top-geometry',BANANA_TOP_ROTATION='0')
++    check('bananafront_duo_test',reason='wrong-top-geometry',BANANA_TOP='DP-1')
+     check('bananafront_duo_test',BANANA_GAME_CORE='unverified')
++    check('bananafront_duo_test',reason='missing-top-command-pipe',BANANA_RA_CMD='')
++    check('bananafront_duo_test',reason='missing-top-command-pipe',BANANA_RA_CMD=str(cfg))
++    check('bananafront_duo_test',reason='missing-top-lease',BANANA_DRM_LEASE_FD='')
++    check('bananafront_duo_test',reason='missing-top-lease',BANANA_DRM_LEASE_FD='xx')
++    check('bananafront_duo_test',reason='missing-top-lease',inherit=False)
+     put('data/retroarch/retroarch.cfg','video_monitor_index = "1"\n')
+-    check('bananafront_duo_test')
++    # With real parent-provided top scope, old RG DS monitor numbering no longer decides Duo output.
++    check('bananafront_duo_test',output=f'BF:{rom}',calls=1)
+     put('data/retroarch/retroarch.cfg','cheevos_hardcore_mode_enable = "true"\n')
+     check('bananafront_duo_test')
+     put('data/retroarch/retroarch.cfg','')
+@@ -68,4 +85,5 @@
+     check('auto',output=f'BF:{rom}',calls=1)
+     card.write_text('gba.ra_frontend = retroarch\n')
+     check('bananafront_duo_test')
++    os.close(held)
+     print(f'PASS {count} Duo frontend choices, per-system inheritance, preflight/fallback and no replay')
