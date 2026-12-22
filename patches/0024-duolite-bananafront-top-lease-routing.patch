@@ -9,7 +9,8 @@
 -        # The old bananafront value and Auto do not opt existing users in.
 -        eligible=0
 +    selected=$(setting ra_frontend)
-+    # Preserve an existing explicit BananaFront choice on Duo Lite through the same limited preflight.\n+    if [ "$selected" = bananafront_duo_test ] || [ "$selected" = bananafront ]; then
++    # Preserve an existing explicit BananaFront choice on Duo Lite through the same limited preflight.
++    if [ "$selected" = bananafront_duo_test ] || [ "$selected" = bananafront ]; then
 +        # BananaUI always leases the Duo's top for these systems. Its live
 +        # lease is the authority; the legacy RG DS monitor index is not.
 +        reason=
