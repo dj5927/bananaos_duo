@@ -1,0 +1,415 @@
+diff --git a/overlay/buildroot/package/banana-kyuhachi/Config.in b/overlay/buildroot/package/banana-kyuhachi/Config.in
+new file mode 100644
+index 0000000..d4e101c
+--- /dev/null
++++ b/overlay/buildroot/package/banana-kyuhachi/Config.in
+@@ -0,0 +1,20 @@
++config BR2_PACKAGE_BANANA_KYUHACHI
++	bool "Kyuhachi X native PC-98 (Duo Lite hardware trial)"
++	depends on BR2_BANANA_DUOLITE && BR2_aarch64
++	depends on BR2_INSTALL_LIBSTDCPP
++	depends on BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
++	depends on BR2_USE_WCHAR && BR2_TOOLCHAIN_HAS_SYNC_4
++	depends on BR2_USE_MMU && !BR2_STATIC_LIBS
++	depends on BR2_PACKAGE_HAS_LIBGLES
++	select BR2_PACKAGE_SDL2
++	select BR2_PACKAGE_ALSA_LIB
++	select BR2_PACKAGE_FLUIDSYNTH
++	select BR2_PACKAGE_FREETYPE
++	select BR2_PACKAGE_LIBPNG
++	select BR2_PACKAGE_LIBVORBIS
++	select BR2_PACKAGE_OPUS
++	select BR2_PACKAGE_ZLIB
++	help
++	  Build the adapted Linux 0.8.1 emulator from the published
++	  corresponding sources and stage an explicit tester-only PC-98
++	  option. Never enabled automatically or selected by default.
+diff --git a/overlay/buildroot/package/banana-kyuhachi/banana-kyuhachi.hash b/overlay/buildroot/package/banana-kyuhachi/banana-kyuhachi.hash
+new file mode 100644
+index 0000000..422855b
+--- /dev/null
++++ b/overlay/buildroot/package/banana-kyuhachi/banana-kyuhachi.hash
+@@ -0,0 +1,2 @@
++sha256  2af253f845b2a1c38f466a3f0588658c1a3cb33b624b58111256fcbd9aa0697a  Kyuhachi-X-0.8.1-BananaOS-0.7.53-corresponding-source.tar.gz
++sha256  98a99e1b08e151cff3f48045c180d43b302397138298fc8445e6a41781ef2cb7  kyuhachi-x-0.8.1-linux/LICENSE
+diff --git a/overlay/buildroot/package/banana-kyuhachi/banana-kyuhachi.mk b/overlay/buildroot/package/banana-kyuhachi/banana-kyuhachi.mk
+new file mode 100644
+index 0000000..60aee92
+--- /dev/null
++++ b/overlay/buildroot/package/banana-kyuhachi/banana-kyuhachi.mk
+@@ -0,0 +1,22 @@
++################################################################################
++# Native Kyuhachi: opt-in only; never imported from a donor device image.
++################################################################################
++BANANA_KYUHACHI_VERSION = 0.8.1-banana-0.7.53
++BANANA_KYUHACHI_SOURCE = Kyuhachi-X-0.8.1-BananaOS-0.7.53-corresponding-source.tar.gz
++BANANA_KYUHACHI_SITE = https://github.com/dj5927/BananaLinux/releases/download/v0.7.53
++BANANA_KYUHACHI_LICENSE = GPL-2.0+, LGPL-2.1, SIL OFL 1.1, Zlib, CC0-1.0, BSD
++BANANA_KYUHACHI_LICENSE_FILES = kyuhachi-x-0.8.1-linux/LICENSE
++BANANA_KYUHACHI_DEPENDENCIES = host-python3 sdl2 alsa-lib fluidsynth freetype libpng libvorbis opus zlib libgles
++BANANA_KYUHACHI_RUNTIME = /usr/lib/banana/kyuhachix/runtime-0.8.1-duolite
++BANANA_KYUHACHI_ADAPTER = $(BR2_EXTERNAL_BANANA_PATH)/../tools/duolite/build-kyuhachi.py
++
++define BANANA_KYUHACHI_BUILD_CMDS
++	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) \
++		KH_STAGING="$(STAGING_DIR)" KH_JOBS="$(PARALLEL_JOBS)" \
++		$(HOST_DIR)/bin/python3 -B "$(BANANA_KYUHACHI_ADAPTER)" build
++endef
++
++define BANANA_KYUHACHI_INSTALL_TARGET_CMDS
++	$(HOST_DIR)/bin/python3 -B "$(BANANA_KYUHACHI_ADAPTER)" install "$(@D)" "$(TARGET_DIR)"
++endef
++$(eval $(generic-package))
+diff --git a/overlay/buildroot/patches/sdl2/0006-duolite-top-only-lease.patch b/overlay/buildroot/patches/sdl2/0006-duolite-top-only-lease.patch
+new file mode 100644
+index 0000000..5c84551
+--- /dev/null
++++ b/overlay/buildroot/patches/sdl2/0006-duolite-top-only-lease.patch
+@@ -0,0 +1,70 @@
++--- a/src/video/dummy/SDL_bananapanels.c
+++++ b/src/video/dummy/SDL_bananapanels.c
++@@ -130,15 +130,42 @@
++     struct drm_mode_card_res res;
++     Uint32 conns[16];
++     int i, found = 0;
+++    const char *opt = SDL_getenv("BANANA_SDL_LEASED_TOP");
+++    const int leased_top = opt && SDL_strcmp(opt, "1") == 0;
++     if (!how || !*how) return -1;
++     bp_side = SDL_strcmp(how, "stack") != 0;
++     bp_single = SDL_strcmp(how, "top") == 0;
++     bp_rotation = bp_single && SDL_getenv("SDL_BANANA_TOP_ROTATION") ? SDL_atoi(SDL_getenv("SDL_BANANA_TOP_ROTATION")) : 0;
++     if (bp_rotation != 90 && bp_rotation != 270) bp_rotation = 0;
++     if (!topname || !*topname) topname = "DSI-2";
++-    bp_fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
++-    if (bp_fd < 0) return SDL_SetError("SDL_BANANA_PANELS: /dev/dri/card0: %s", strerror(errno));
++-    ioctl(bp_fd, DRM_IOCTL_SET_MASTER, 0);   /* the menu has let go of the display: ours is the first open */
+++    {
+++        if (leased_top) {
+++            const char *arg = SDL_getenv("BANANA_DRM_LEASE_FD");
+++            const char *q;
+++            int inherited = 0;
+++            struct drm_mode_get_lease resources;
+++            if (!bp_single || !arg || !*arg)
+++                return SDL_SetError("BANANA: leased top requires one inherited DRM lease");
+++            for (q = arg; *q; ++q) {
+++                if (*q < '0' || *q > '9' || inherited > 104857)
+++                    return SDL_SetError("BANANA: malformed inherited DRM lease fd");
+++                inherited = inherited * 10 + (*q - '0');
+++            }
+++            if (inherited < 3 || inherited > 1048575)
+++                return SDL_SetError("BANANA: invalid inherited DRM lease fd");
+++            bp_fd = fcntl(inherited, F_DUPFD_CLOEXEC, 3);
+++            if (bp_fd < 0) return SDL_SetError("BANANA: inherited DRM lease is closed");
+++            SDL_zero(resources);
+++            if (bp_ioctl(DRM_IOCTL_MODE_GET_LEASE, &resources) || !resources.count_objects) {
+++                SDL_SetError("BANANA: inherited fd is not an active DRM lease");
+++                goto fail;
+++            }
+++        } else {
+++            bp_fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+++            if (bp_fd < 0) return SDL_SetError("SDL_BANANA_PANELS: /dev/dri/card0: %s", strerror(errno));
+++            ioctl(bp_fd, DRM_IOCTL_SET_MASTER, 0);
+++        }
+++    }
++     SDL_zero(res);
++     if (bp_ioctl(DRM_IOCTL_MODE_GETRESOURCES, &res)) goto fail;
++     if (res.count_connectors > 16) res.count_connectors = 16;
++@@ -154,13 +181,19 @@
++             if (bp_p[0].conn) continue;
++             bp_p[0] = pn;
++         } else {
+++            if (leased_top) continue;
++             if (bp_p[1].conn) continue;
++             bp_p[1] = pn;
++         }
++         found++;
++     }
++-    if (!bp_p[0].conn || !bp_p[1].conn) { SDL_SetError("SDL_BANANA_PANELS: two panels not found"); goto fail; }
++-    for (i = 0; i < 2; i++) {
+++    {
+++        if (!bp_p[0].conn || (!leased_top && !bp_p[1].conn)) {
+++            SDL_SetError("SDL_BANANA_PANELS: requested connector(s) missing");
+++            goto fail;
+++        }
+++    }
+++    for (i = 0; i < (leased_top ? 1 : 2); i++) {
++         struct drm_mode_crtc sc;
++         if (bp_buffers(&bp_p[i])) { SDL_SetError("SDL_BANANA_PANELS: no scanout buffers"); goto fail; }
++         SDL_zero(sc);
+diff --git a/overlay/tools/duolite/build-kyuhachi.py b/overlay/tools/duolite/build-kyuhachi.py
+new file mode 100644
+index 0000000..403f6c3
+--- /dev/null
++++ b/overlay/tools/duolite/build-kyuhachi.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python3
++"""Adapt exact published Kyuhachi ARM64 scripts to isolated Buildroot tools."""
++import os
++from pathlib import Path
++import shutil
++import struct
++import subprocess
++import sys
++import tarfile
++
++RUNTIME = Path("usr/lib/banana/kyuhachix/runtime-0.8.1-duolite")
++SOURCE = "kyuhachi-x-0.8.1-linux"
++# No OTA donor binaries, games, BIOS, samples, or optional disk audio assets.
++ASSETS = ("res/fonts", "res/shaders", "res/overlays")
++
++
++def once(text, old, new):
++    if text.count(old) != 1:
++        raise SystemExit("Kyuhachi published recipe changed: "+old.splitlines()[0])
++    return text.replace(old,new,1)
++
++
++def adapt(root, staging):
++    compile_src = (root/"compile.py").read_text()
++    compile_src = once(compile_src,"import subprocess, shutil, re, concurrent.futures, sys",
++                       "import os, shlex, subprocess, shutil, re, concurrent.futures, sys")
++    compile_src = once(compile_src,"Path('/var/tmp/banana-kyuhachi-050')","Path.cwd()")
++    compile_src = once(compile_src,"kh=w/'source'","kh=w/"+repr(SOURCE))
++    begin=compile_src.index("for f in ('/usr/include/fluidsynth.h'")
++    end=compile_src.index("src=dbx/'src'",begin)
++    compile_src=compile_src[:begin]+compile_src[end:]
++    compile_src=once(compile_src,"Path('/var/tmp/banana-v20-deps-easypsp/include/SDL2')",
++                     "Path(os.environ['KH_STAGING'])/'usr/include/SDL2'")
++    compile_src=once(compile_src,"archinc,archinc/'freetype2',",
++                     "(sdl.parent), (sdl.parent/'freetype2'),")
++    compile_src=once(compile_src,"/usr/share/banana/kyuhachi","/"+str(RUNTIME/"res"))
++    compile_src=once(compile_src,"'aarch64-linux-gnu-gcc' if c else 'aarch64-linux-gnu-g++'",
++                     "*(shlex.split(os.environ['CC']) if c else shlex.split(os.environ['CXX']))")
++    compile_src=once(compile_src,"if f.name == 'xbrz.cpp':",
++                     "command += shlex.split(os.environ.get('CFLAGS' if c else 'CXXFLAGS',''))\n if f.name == 'xbrz.cpp':")
++    compile_src=once(compile_src,"command.insert(2,'-I'+str(archinc))",
++                     "command.insert(2,'-I'+str(sdl.parent))")
++    compile_src=once(compile_src,"max_workers=6","max_workers=max(1,int(os.environ['KH_JOBS']))")
++    link=(root/"link.py").read_text()
++    link=once(link,"from pathlib import Path","from pathlib import Path\nimport os, shlex")
++    link=once(link,"Path('/var/tmp/banana-ota076-mali/rgds/root/usr/lib')",
++              "Path(os.environ['KH_STAGING'])/'usr/lib'")
++    link=once(link,"'aarch64-linux-gnu-nm'","*shlex.split(os.environ['NM'])")
++    link=once(link,"'aarch64-linux-gnu-objcopy'","*shlex.split(os.environ['OBJCOPY'])")
++    link=once(link,"'aarch64-linux-gnu-g++'","*shlex.split(os.environ['CXX']),*shlex.split(os.environ.get('LDFLAGS',''))")
++    link=once(link,"'/usr/lib/aarch64-linux-gnu/libopus.a'","'-lopus'")
++    link += "\nif result.returncode or unknown: raise SystemExit(1)\n"
++    for name,content in (("compile.duolite.py",compile_src),("link.duolite.py",link)):
++        # Validate syntax before writing or compiling anything.
++        compile(content,name,"exec")
++        (root/name).write_text(content)
++    return staging
++
++
++def extract(root):
++    for name in ("dosbox-x-pinned.tar.gz","dosbox-and-build-overlay.tgz"):
++        with tarfile.open(root/name,"r:gz") as tar:
++            tar.extractall(root,filter="data")
++    shutil.copy2(root/"gensei_build_id.h",root/"generated/gensei_build_id.h")
++
++
++def build(root):
++    staging=Path(os.environ["KH_STAGING"])
++    if not staging.is_absolute() or not (staging/"usr/include/SDL2/SDL.h").is_file():
++        raise SystemExit("Kyuhachi needs the Buildroot target SDL2 development sysroot")
++    extract(root)
++    adapt(root,staging)
++    for script in ("compile.duolite.py","link.duolite.py"):
++        subprocess.run([sys.executable,"-B",script],cwd=root,check=True)
++
++
++def install(root,target):
++    binary=root/"arm-build/hybrid-diagnostic/kyuhachi-x"
++    dest=target/RUNTIME
++    marker=dest/"trial-ready"
++    marker.unlink(missing_ok=True)  # Never advertise a previous incomplete rebuild.
++    with binary.open("rb") as elf:
++        header=elf.read(64)
++    if (len(header)!=64 or header[:7]!=b"\x7fELF\x02\x01\x01" or
++            struct.unpack_from("<H",header,16)[0] not in (2,3) or
++            struct.unpack_from("<H",header,18)[0]!=183 or
++            not struct.unpack_from("<Q",header,24)[0] or
++            not struct.unpack_from("<H",header,56)[0]):
++        raise SystemExit("Kyuhachi output is not a bootable AArch64 ELF executable")
++    for d in (dest,dest/"lib",dest/"licenses"):
++        d.mkdir(parents=True,exist_ok=True)
++    shutil.copy2(binary,dest/"kyuhachi-x")
++    (dest/"kyuhachi-x").chmod(0o755)
++    for lib in ("libSDL2-2.0.so.0","libfluidsynth.so.3"):
++        if not (target/"usr/lib"/lib).exists():
++            raise SystemExit("Missing selected Buildroot runtime: "+lib)
++        out=dest/"lib"/lib
++        out.unlink(missing_ok=True)
++        out.symlink_to("/usr/lib/"+lib)
++    src=root/SOURCE
++    shutil.copy2(src/"LICENSE",dest/"licenses/LICENSE")
++    for rel in ASSETS:
++        shutil.copytree(src/rel,dest/rel,dirs_exist_ok=True)
++    for lang in ("ko","en","ja"):
++        phrase=f"strings_{lang}.txt"
++        shutil.copy2(src/"res/strings"/phrase,dest/phrase)
++    # Exact launcher/selector handshake; written after verifying all output.
++    marker.write_text("kyuhachi-duolite-leased-top-v1\n")
++
++
++if __name__=="__main__":
++    if sys.argv[1:]==["build"]:
++        build(Path.cwd())
++    elif len(sys.argv)==4 and sys.argv[1]=="install":
++        install(Path(sys.argv[2]),Path(sys.argv[3]))
++    else:
++        raise SystemExit("Expected build or install SOURCE TARGET")
+diff --git a/patches/0012-kyuhachi-duolite-explicit-trial.patch b/patches/0012-kyuhachi-duolite-explicit-trial.patch
+new file mode 100644
+index 0000000..024d5e9
+--- /dev/null
++++ b/patches/0012-kyuhachi-duolite-explicit-trial.patch
+@@ -0,0 +1,148 @@
++--- a/buildroot/Config.in
+++++ b/buildroot/Config.in
++@@ -14,6 +14,7 @@
++ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-ntfs-tools/Config.in"
++ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-port-alsa/Config.in"
++ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-ui/Config.in"
+++source "$BR2_EXTERNAL_BANANA_PATH/package/banana-kyuhachi/Config.in"
++ source "$BR2_EXTERNAL_BANANA_PATH/package/bananad/Config.in"
++ source "$BR2_EXTERNAL_BANANA_PATH/package/superdrastic/Config.in"
++ source "$BR2_EXTERNAL_BANANA_PATH/package/bananads/Config.in"
++--- a/ui/src/kyuhachirun.h
+++++ b/ui/src/kyuhachirun.h
++@@ -1,6 +1,7 @@
++ #pragma once
++ #include <algorithm>
++ #include <cctype>
+++#include <fstream>
++ #include <string>
++ #include <unistd.h>
++ 
++@@ -12,10 +13,26 @@
++     bool chord() { if(!held_) return false; modified_=true; return true; }
++     bool up() { const bool tap=held_ && !modified_; held_=false; modified_=false; return tap; }
++ };
+++inline bool isDuoLite() {
+++    std::ifstream board("/etc/banana/board");
+++    std::string name;
+++    return std::getline(board,name) && name=="duolite";
+++}
+++inline bool panelReady() {
+++    if (!isDuoLite()) return access("/usr/lib/banana/ports/lib/libSDL2-2.0.so.0",R_OK)==0;
+++    constexpr const char* root="/usr/lib/banana/kyuhachix/runtime-0.8.1-duolite/";
+++    std::ifstream marker(std::string(root)+"trial-ready");
+++    std::string value;
+++    return std::getline(marker,value) && value=="kyuhachi-duolite-leased-top-v1" &&
+++           access((std::string(root)+"lib/libSDL2-2.0.so.0").c_str(),R_OK)==0;
+++}
++ inline bool installed() {
++-    return access("/usr/libexec/banana/run-kyuhachi", X_OK)==0 &&
++-           access("/usr/lib/banana/kyuhachix/runtime-0.8.1-rgds/kyuhachi-x", X_OK)==0 &&
++-           access("/usr/lib/banana/kyuhachix/runtime-0.8.1-rgds/lib/libfluidsynth.so.3", R_OK)==0;
+++    const bool duo=isDuoLite();
+++    const std::string root=std::string("/usr/lib/banana/kyuhachix/runtime-0.8.1-")+(duo?"duolite":"rgds")+"/";
+++    return access("/usr/libexec/banana/run-kyuhachi",X_OK)==0 &&
+++           access((root+"kyuhachi-x").c_str(),X_OK)==0 &&
+++           access((root+"lib/libfluidsynth.so.3").c_str(),R_OK)==0 &&
+++           (!duo || panelReady());
++ }
++ inline bool supported(std::string path) {
++     const auto ext=path.find_last_of('.');
++--- a/ui/src/main.cpp
+++++ b/ui/src/main.cpp
++@@ -4830,7 +4830,7 @@
++ 			(fbneoFrontend=="bananafront" || (fbneoFrontend!="retroarch" &&
++ 			 getConfValue("/data/retroarch/retroarch.cfg","cheevos_hardcore_mode_enable","false")!="true")) &&
++ 			fbneoLayout=="2";
++-		bool panel = !fbneoDual && ((ra && (nativeRpg || (sd.id == "dos" || sd.id == "pc98") || wantsSwanPanel || emulatorDefault("retroarch_panel",settings["retroarch_panel"]) != "off")) || ((nativeScumm || nativeKyuhachi) && access("/usr/lib/banana/ports/lib/libSDL2-2.0.so.0",R_OK)==0) || portPanel || (nativeEasy && easyPanel!="off" && !forcePortSingle && (!nativeDcDuo || dcBananaVmu))) && disp.isOpen();
+++		bool panel = !fbneoDual && ((ra && (nativeRpg || (sd.id == "dos" || sd.id == "pc98") || wantsSwanPanel || emulatorDefault("retroarch_panel",settings["retroarch_panel"]) != "off")) || (nativeScumm && access("/usr/lib/banana/ports/lib/libSDL2-2.0.so.0",R_OK)==0) || (nativeKyuhachi && kyuhachi::panelReady()) || portPanel || (nativeEasy && easyPanel!="off" && !forcePortSingle && (!nativeDcDuo || dcBananaVmu))) && disp.isOpen();
++ 		int gameScreen = 0, leaseFd = -1, cmdFd = -1, outFd = -1;
++ 		const char* OUT = "/run/banana/retroarch.out";	// RetroArch's stdout, for the Pokémon companion
++ 		if (panel)
++@@ -4838,21 +4838,42 @@
++ 			// the panel RetroArch is set to use (Settings > Other systems > Screen: video_monitor_index 2 the top, 1 the
++ 			// bottom)
++ 			gameScreen = duoBoard || nativeRpg || nativePort || nativeEasy || nativeScumm || sd.id == "dos" || sd.id == "pc98" ? 0 : (emulatorDefault("video_monitor_index",getConfValue("/data/retroarch/retroarch.cfg", "video_monitor_index", "2")) == "1" ? 1 : 0);
++-			leaseFd = pspDuoPack ? disp.leaseEasyPspDuo() : disp.lease(gameScreen);
+++			// For the Duo native trial, reserve the command path first: if it fails we
+++			// haven't leased the upper panel and can leave both screens with Home.
+++			const bool nativeDuoTrial = duoBoard && nativeKyuhachi;
+++			if (!nativeDuoTrial)
+++				leaseFd = pspDuoPack ? disp.leaseEasyPspDuo() : disp.lease(gameScreen);
++ 			unlink(FIFO);
++ 			unlink("/run/banana/retroarch.log");	// (the last game's: the panel must not read it as this one's)
++ 			if (!nativeRpg && !nativePort && !nativeEasy && !nativeScumm && !nativeKyuhachi && !compLink.create()) logf("companion: no shared memory: %s", strerror(errno));
++-			if (leaseFd >= 0 && mkfifo(FIFO, 0600) == 0) cmdFd = ::open(FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);	// (read too: RetroArch never sees an end)
+++			if ((nativeDuoTrial || leaseFd >= 0) && mkfifo(FIFO, 0600) == 0)
+++				cmdFd = ::open(FIFO, O_RDWR | O_NONBLOCK | O_CLOEXEC);	// (read too: RetroArch never sees an end)
+++			if (nativeDuoTrial && cmdFd >= 0) leaseFd = disp.lease(0);
++ 			if (leaseFd < 0 || cmdFd < 0)
++ 			{
++-				logf("game panel: no lease (%d) or command pipe (%d): the game takes both panels", leaseFd, cmdFd);
++-				if (leaseFd >= 0) ::close(leaseFd);
+++				if (nativeDuoTrial) {
+++					logf("Kyuhachi Duo refused: no upper lease (%d) or lower command pipe (%d)", leaseFd, cmdFd);
+++					if (cmdFd >= 0) ::close(cmdFd);
+++					unlink(FIFO);
+++				} else {
+++					logf("game panel: no lease (%d) or command pipe (%d): the game takes both panels", leaseFd, cmdFd);
+++					if (leaseFd >= 0) ::close(leaseFd);
+++				}
++ 				if (cmdFd >= 0) ::close(cmdFd);
++ 				leaseFd = cmdFd = -1;
++ 				panel = false;
++ 			}
++ 			if (panel && !pspDuoPack && (nativeRpg || nativePort || nativeEasy) && !disp.prepareRpgMenu(leaseFd))
++ 				logf("RPG menu: no suitable leased overlay plane; bottom menu fallback");
+++		}
+++		if (duoBoard && nativeKyuhachi && !panel) {
+++			std::lock_guard<std::mutex> l(worker.uiLock);
+++			settingsView.popup("Kyuhachi X", lang::current().code=="ko" ?
+++				"상단 화면을 연결하지 못했어요. PC-98에서 NP2kai 또는 Kairo98을 선택해 주세요." :
+++				"The upper panel could not be leased. Select NP2kai or Kairo98 for PC-98.");
+++			sound.play("notify");
+++			dirty = true;
+++			return false;	// No fall-through to the full-card, both-screen route.
++ 		}
++ 		// The hotkey command channel remains available in single-screen mode.
++ 		if((nativePort || nativeEasy) && !panel) {
++--- a/system/rootfs/usr/libexec/banana/run-kyuhachi
+++++ b/system/rootfs/usr/libexec/banana/run-kyuhachi
++@@ -3,7 +3,16 @@
++ set -eu
++ umask 077
++ data=${BANANA_KYUHACHI_DATA:-/data}
++-runtime="${BANANA_KYUHACHI_RUNTIME:-/usr/lib/banana/kyuhachix/runtime-0.8.1-rgds}"
+++board=$(cat /etc/banana/board 2>/dev/null || :)
+++lease=${BANANA_DRM_LEASE_FD:-}
+++if [ "$board" = duolite ]; then
+++  runtime=/usr/lib/banana/kyuhachix/runtime-0.8.1-duolite
+++  case "$lease" in ''|0*|1|2|*[!0-9]*) echo 'Kyuhachi Duo needs the inherited upper-panel lease.' >&2; exit 69;; esac
+++  [ "$(cat "$runtime/trial-ready" 2>/dev/null || :)" = kyuhachi-duolite-leased-top-v1 ] ||
+++    { echo 'Kyuhachi Duo trial runtime is not installed.' >&2; exit 69; }
+++else
+++  runtime="${BANANA_KYUHACHI_RUNTIME:-/usr/lib/banana/kyuhachix/runtime-0.8.1-rgds}"
+++fi
++ rom=${1:-}
++ case "$rom" in /*) ;; *) echo 'Kyuhachi X needs an absolute disk path.' >&2; exit 2;; esac
++ [ "$#" -eq 1 ] && [ -f "$rom" ] || exit 2
++@@ -27,10 +36,17 @@
++ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run}"
++ export BANANA_KYUHACHI_PANEL=0
++ export LD_LIBRARY_PATH="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
++-lease=${BANANA_DRM_LEASE_FD:-}
++ if [ -n "$lease" ]; then
++   case "$lease" in *[!0-9]*) exit 2;; esac
++-  ports="${BANANA_KYUHACHI_PORTS_LIB:-/usr/lib/banana/ports/lib}"
+++  if [ "$board" = duolite ]; then
+++    ports="$runtime/lib"
+++    export BANANA_SDL_LEASED_TOP=1 SDL_VIDEODRIVER=offscreen EGL_PLATFORM=surfaceless
+++    export SDL_BANANA_PANELS=top SDL_BANANA_TOP=DSI-1
+++    export SDL_BANANA_TOP_ROTATION=270 SDL_BANANA_READBACK=1
+++    unset DISPLAY WAYLAND_DISPLAY
+++  else
+++    ports="${BANANA_KYUHACHI_PORTS_LIB:-/usr/lib/banana/ports/lib}"
+++  fi
++   [ -r "$ports/libSDL2-2.0.so.0" ] || { echo 'DRM lease SDL is missing.'; exit 1; }
++   export LD_LIBRARY_PATH="$ports:$LD_LIBRARY_PATH"
++   export BANANA_KYUHACHI_PANEL=1
