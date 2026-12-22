@@ -1,0 +1,365 @@
+--- a/system/bananad/bananad.c
++++ b/system/bananad/bananad.c
+@@ -1873,6 +1873,8 @@
+ 	dimmed = 0;
+ 	unlink("/run/banana/dim");
+ 	rec("screen", "undimmed");
++	if (duolite && !in_sleep && access("/run/banana/duo-menu-latency-trial", F_OK) == 0)
++		say("duo-latency event=backlight-undim clock_ms=%.0f prime_requested=0", mono() * 1000.0);
+ }
+ 
+ /* A saved level under 5% (in thousandths) is never one a person chose: the Settings rows go down to 10% and F + volume
+--- /dev/null
++++ b/ui/src/duo-display-trace.h
+@@ -0,0 +1,62 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++
++namespace banana
++{
++	struct DuoDisplayTrace {
++		enum class View : unsigned { off, pairedHome, pairedLibrary, independentHome };
++		struct Sample {
++			unsigned gaps = 0, longGap = 0, maxUs = 0;
++			std::array<unsigned, 100> bins{};
++			unsigned percentile(unsigned percent) const {
++				if (!gaps) return 0;
++				const unsigned target = (gaps * percent + 99) / 100;
++				unsigned seen = 0;
++				for (unsigned i = 0; i < bins.size(); ++i)
++					if ((seen += bins[i]) >= target) return i + 1;
++				return 0;
++			}
++		};
++		struct Lane {
++			View pending = View::off, last = View::off;
++			uint64_t stamp = 0;
++			Sample sample{};
++		};
++		bool enabled = false;
++		View scope = View::off;
++		std::array<Lane, 2> lanes{};
++		unsigned reports = 0;
++
++		void reset() { scope = View::off; lanes = {}; }
++		void submit(unsigned lane) {
++			if (enabled && lane < lanes.size()) lanes[lane].pending = scope;
++		}
++		template<class Report>
++		void complete(unsigned lane, uint64_t stampUs, Report&& report) {
++			if (!enabled || lane >= lanes.size()) return;
++			auto& s = lanes[lane];
++			const auto view = s.pending;
++			s.pending = View::off;
++			if (view == View::off) { s.stamp = 0; s.last = View::off; s.sample = {}; return; }
++			const auto gap = stampUs > s.stamp ? stampUs - s.stamp : 0;
++			// Never turn idle, a modeset/view switch, or timestamp discontinuity into a dropped frame.
++			if (!s.stamp || view != s.last || !gap || gap >= 100000) s.sample = {};
++			else {
++				s.sample.gaps++;
++				s.sample.longGap += gap >= 25000;
++				const auto us = static_cast<unsigned>(gap);
++				if (us > s.sample.maxUs) s.sample.maxUs = us;
++				s.sample.bins[(us - 1) / 1000]++;
++				if (s.sample.gaps == 120) {
++					// An intentionally bounded diagnostic, not unbounded per-vblank I/O.
++					if (reports < 24) { ++reports; report(view, lane, s.sample); }
++					s.sample = {};
++				}
++			}
++			s.stamp = stampUs;
++			s.last = view;
++		}
++	};
++}
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -591,6 +591,7 @@
+ 
+ 	void Display::close()
+ 	{
++		duoTrace.reset();
+ 		rpgMenuClose();
+ 		if (fd < 0) return;
+         const bool drained = leaveHome(true);
+@@ -722,7 +723,7 @@
+             errno=0;
+             int rc=drmModePageFlip(fd,p[q.panel].crtc,p[q.panel].buf[q.back].fb,
+                                    DRM_MODE_PAGE_FLIP_EVENT,reinterpret_cast<void*>(static_cast<uintptr_t>(q.ticket)));
+-            if (!rc) { submitted=true; return 0; }
++            if (!rc) { duoTrace.submit(q.panel); submitted=true; return 0; }
+             const int e=errnoOf(rc);
+             return e ? e : EIO;
+         });
+@@ -760,6 +761,7 @@
+ 			pn.missed[pn.front].add(dmg[s]);	// the buffer going hidden misses this frame (and a repaint asked for: colours)
+ 			if (drmModePageFlip(fd, p[s].crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
+ 			{
++				duoTrace.submit(s);
+ 				pending++;
+ 				pn.front = back;
+ 				any = true;
+@@ -795,6 +797,19 @@
+ 		return any;
+ 	}
+ 
++    void Display::traceDuoDisplayComplete(unsigned lane, unsigned sec, unsigned usec)
++    {
++        if (usec >= 1000000) return;
++        duoTrace.complete(lane, uint64_t(sec) * 1000000 + usec,
++            [](DuoDisplayTrace::View view, unsigned lane, const DuoDisplayTrace::Sample& stats) {
++                const char* kind = view == DuoDisplayTrace::View::independentHome ? "home-independent" :
++                    view == DuoDisplayTrace::View::pairedLibrary ? "library-paired" : "home-paired";
++                displayLog("duo-flip source=drm-event view=%s panel=%s n=%u p50_ms_at_most=%u p95_ms_at_most=%u max_us=%u intervals_ge25ms=%u",
++                    kind, lane == 0 ? "top" : "bottom", stats.gaps, stats.percentile(50),
++                    stats.percentile(95), stats.maxUs, stats.longGap);
++            });
++    }
++
+ 	void Display::handleEvents()
+ 	{
+ 		if (fd < 0) return;
+@@ -805,17 +820,31 @@
+         static thread_local Display* dispatch=nullptr;
+         Display* previous=dispatch;
+         dispatch=this;
+-        static const auto route=+[](int fd, unsigned, unsigned, unsigned, unsigned crtc, void* data) {
++        static const auto route=+[](int fd, unsigned, unsigned sec, unsigned usec, unsigned crtc, void* data) {
+             Display* owner=dispatch;
+             if(!owner || owner->fd!=fd) return;
+             if (data==&owner->pending || data==&owner->lightWaiting) {
++                if (owner->duoTrace.enabled && data == &owner->pending) {
++                    if (crtc) {
++                        for (unsigned s = 0; s < 2; ++s) {
++                            if (crtc == owner->p[s].crtc) owner->traceDuoDisplayComplete(s, sec, usec);
++                        }
++                    } else {
++                        owner->duoTrace.reset();
++                        if (!owner->reportedMissingTraceCrtc) {
++                            owner->reportedMissingTraceCrtc = true;
++                            displayLog("duo-flip paired trace unavailable: no CRTC identity in callbacks");
++                        }
++                    }
++                }
+                 flipDone(fd,0,0,0,data);
+                 return;
+             }
+             const uint64_t cookie=reinterpret_cast<uintptr_t>(data);
+             const unsigned lane=(cookie&3u)-1u;
+-            if (owner->homeActive && lane<2 && (!crtc || crtc==owner->p[lane].crtc))
+-                owner->homeFlip.completed(lane,cookie);
++            if (owner->homeActive && lane<2 && (!crtc || crtc==owner->p[lane].crtc) &&
++                owner->homeFlip.completed(lane,cookie) && owner->duoTrace.enabled)
++                owner->traceDuoDisplayComplete(lane, sec, usec);
+         };
+         ev.page_flip_handler2=route;
+         ev.page_flip_handler=[](int fd, unsigned f, unsigned s, unsigned us, void* data) {
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -5,6 +5,7 @@
+ #include <string>
+ #include "colors.h"
+ #include "home_flip_scheduler.h"
++#include "duo-display-trace.h"
+ 
+ namespace banana
+ {
+@@ -51,6 +52,8 @@
+         bool homeHasWork() const;
+         bool presentHome(const uint32_t* const screens[2], const Damage dmg[2], bool partial);
+         bool leaveHome(bool wait);
++        void enableDuoDisplayTrace(bool enabled) { duoTrace.enabled = enabled; }
++        void traceDuoDisplayView(DuoDisplayTrace::View view) { duoTrace.scope = view; }
+         void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+@@ -95,6 +98,9 @@
+ 
+ 	private:
+         bool homeActive = false, homeDisabled = false;
++        DuoDisplayTrace duoTrace;
++        bool reportedMissingTraceCrtc = false;
++        void traceDuoDisplayComplete(unsigned lane, unsigned sec, unsigned usec);
+         HomeFlipScheduler<Damage> homeFlip{false};
+         bool submitted = false;
+ 		struct Buf { uint32_t handle = 0, fb = 0, pitch = 0; uint64_t size = 0; uint8_t* map = nullptr; };
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3406,6 +3406,9 @@
+ 	signal(SIGPIPE, SIG_IGN);
+ 
+ 	Display disp;
++	const bool duoLatencyTrace = banana::detectBoard() == "duolite" &&
++		access("/run/banana/duo-menu-latency-trial", F_OK) == 0;
++	disp.enableDuoDisplayTrace(duoLatencyTrace);
+ 	std::string err;
+ 	// the panels' drivers may still be probing when init starts us
+ 	for (int tries = 0; !disp.open(o.top, err); tries++)
+@@ -3436,7 +3439,7 @@
+ 	if (!speakereq::applySaved(o.data, speakereq::shareDir(o.assets)))
+ 		logf("speaker EQ: %s can't be written", speakereq::livePath().c_str());
+ 
+-	Sound sound(o.assets + "/sounds");
++	Sound sound(o.assets + "/sounds", duoLatencyTrace);
+ 	FrameStats fstat;
+ 	ClockBoost boost;
+ 	sound.enabled = settings["sounds"] != "off"; sound.gain = settings["sounds"] == "quiet" ? 0.4f : 1.0f;
+@@ -5331,6 +5334,8 @@
+ 		be.invalidate();
+ 		input.open(o.touch, disp.width(), disp.height(), disp.width(0));
+ 		const bool retryPort = nativePort && panel && pid > 0 && secs < 8 && WIFEXITED(status) && WEXITSTATUS(status) != 0;
++		if (duoLatencyTrace) logf("duo-latency event=game-return clock_ms=%.0f prime_requested=%d",
++			nowMs(), int(duoMenuPrime && disp.isOpen() && !retryPort));
+ 		if (duoMenuPrime && disp.isOpen() && !retryPort) sound.prime();
+ 		bottomIdle.setOwned(false, nowMs());	// the game session is over: the menu keeps the bottom screen awake
+ 		std::lock_guard<std::mutex> l(worker.uiLock);
+@@ -5347,7 +5352,10 @@
+             ui->render();
+             be.invalidate();
+             showFrame(disp, be, -1);
+-            if (!disp.finishOriginalReturn()) {
++            const bool returned = disp.finishOriginalReturn();
++            if (duoLatencyTrace)
++                logf("duo-latency event=f-menu-return clock_ms=%.0f fresh_paired_confirmed=%d", nowMs(), int(returned));
++            if (!returned) {
+                 logf("F menu return: Home not confirmed; reopening KMS");
+                 input.close();
+                 disp.close();
+@@ -5725,12 +5733,18 @@
+ 			if (FILE* f = fopen("/run/banana/boot-ok", "w")) { fclose(f); bootMenuConfirmed = true; }
+ 		}
+         bool want, independentView;
++        auto traceView = DuoDisplayTrace::View::off;
+         {
+             std::lock_guard<std::mutex> l(worker.uiLock);
+             const bool settingsOpen=settingsView.isOpen();
+             const auto v=ui->view();
+             independentView=duoHomeIndependent && bootMenuConfirmed && !shuttingDown &&
+                 !settingsOpen && v==rnds::UI::HOME && disp.homeAvailable();
++            if (duoLatencyTrace && bootMenuConfirmed && !shuttingDown && !settingsOpen) {
++                if (v == rnds::UI::HOME) traceView = independentView ?
++                    DuoDisplayTrace::View::independentHome : DuoDisplayTrace::View::pairedHome;
++                else if (v == rnds::UI::LIBRARY) traceView = DuoDisplayTrace::View::pairedLibrary;
++            }
+             want=dirty || (settingsOpen ? settingsView.animating() : (ui->animating() || ui->nextWake()==0));
+         }
+         // Modal transitions, boot and restart keep the legacy paired path.
+@@ -5762,8 +5776,10 @@
+             Damage dmg[2];
+             if(drawn) { dmg[0]=be.takeDamage(0); dmg[1]=be.takeDamage(1); }
+             double t0=nowMs();
++            disp.traceDuoDisplayView(traceView);
+             bool flipped=independentView ? disp.presentHome(scr,dmg,drawnHomeDamage)
+                                         : disp.present(scr,dmg,drawnHomeDamage);
++            disp.traceDuoDisplayView(DuoDisplayTrace::View::off);
+             menuFrameQueued=menuFrameQueued || disp.frameSubmitted();
+             fstat.present(t0,nowMs()-t0,flipped);
+             drawn=false;
+@@ -5875,6 +5891,8 @@
+ 					// the battery up to date (no modeset: that would run the panels' power-on sequence once more)
+ 					if (c == SIGUSR1)
+ 					{
++						if (duoLatencyTrace) logf("duo-latency event=suspend-resume clock_ms=%.0f prime_requested=%d",
++							nowMs(), int(duoMenuPrime && disp.isOpen()));
+ 						if (duoMenuPrime && disp.isOpen()) sound.prime();
+ 						bottomIdle.activity(nowMs());
+ 						std::lock_guard<std::mutex> l(worker.uiLock);
+--- a/ui/src/sound.cpp
++++ b/ui/src/sound.cpp
+@@ -77,10 +77,10 @@
+ 	}
+ #endif
+ 
+-	Sound::Sound(const std::string& dir)
++	Sound::Sound(const std::string& dir, bool forceTrace)
+ 	{
+ 		const char* setting = std::getenv("BANANA_MENU_AUDIO_TRACE");
+-		trace = setting && std::strcmp(setting, "1") == 0;
++		trace = forceTrace || (setting && std::strcmp(setting, "1") == 0);
+ 		reload(dir);
+ 		th = std::thread([this] { run(); });
+ 	}
+@@ -378,8 +378,11 @@
+ 				retriedSuspend = false;
+ 				if (markFirst && writingCue)
+ 				{
+-					std::fprintf(stderr, "menu-audio first-cue accepted_ms=%lld (not speaker latency)\n",
+-						(long long)millis(std::chrono::steady_clock::now() - firstRequest));
++					timespec stamp{};
++					clock_gettime(CLOCK_MONOTONIC, &stamp);
++					std::fprintf(stderr, "menu-audio first-cue accepted_ms=%lld clock_ms=%lld (not speaker latency)\n",
++						(long long)millis(std::chrono::steady_clock::now() - firstRequest),
++						(long long)stamp.tv_sec * 1000 + stamp.tv_nsec / 1000000);
+ 					markFirst = false;
+ 				}
+ 				frames -= w; p += w * openCh; progress = std::chrono::steady_clock::now();
+--- a/ui/src/sound.h
++++ b/ui/src/sound.h
+@@ -24,7 +24,7 @@
+ 	class Sound
+ 	{
+ 	public:
+-		explicit Sound(const std::string& dir);
++		explicit Sound(const std::string& dir, bool forceTrace = false);
+ 		~Sound();
+ 		void play(const std::string& name, bool closeAfter = false);	// closeAfter: the device closed once it has played
+ 		void playBase(const std::string& name) { play("base:" + name); }	// the menu's own sound, not the theme's
+--- /dev/null
++++ b/ui/tests/duo-display-trace-test.cpp
+@@ -0,0 +1,54 @@
++#include "duo-display-trace.h"
++#include <cassert>
++#include <cstdio>
++using banana::DuoDisplayTrace;
++using View = DuoDisplayTrace::View;
++int main()
++{
++    DuoDisplayTrace t;
++    std::array<unsigned, 2> reports{};
++    auto report = [&](View v, unsigned lane, const DuoDisplayTrace::Sample& s) {
++        assert(lane < 2);
++        assert(s.gaps == 120);
++        if (v == View::independentHome) {
++            assert(s.percentile(50) == (lane == 0 ? 17u : 34u));
++            assert(s.percentile(95) == (lane == 0 ? 17u : 34u));
++            assert(s.longGap == (lane == 0 ? 0u : 120u));
++            assert(s.maxUs == (lane == 0 ? 16667u : 33334u));
++        } else {
++            assert(v == View::pairedLibrary);
++            assert(s.percentile(50) == 34 && s.percentile(95) == 34);
++        }
++        ++reports[lane];
++    };
++    auto run = [&](View v, unsigned n, uint64_t start, unsigned top=16667, unsigned lower=33334) {
++        t.scope = v;
++        for (unsigned i = 0; i < n; ++i) {
++            t.submit(0); t.submit(1);
++            t.complete(0, start + i * top, report);
++            t.complete(1, start + i * lower, report);
++        }
++    };
++    run(View::independentHome, 121, 1000000);
++    assert(t.reports == 0);
++    t.enabled = true;
++    run(View::independentHome, 60, 1000000);
++    t.complete(0, 2000000, report); // no queued event is never a sample
++    t.complete(9, 2000000, report);
++    assert(t.reports == 0 && !t.lanes[0].stamp);
++    run(View::independentHome, 121, 9000000); // idle gap resets residual samples
++    assert(reports[0] == 1 && reports[1] == 1);
++    t.submit(0);
++    t.scope = View::pairedLibrary;
++    t.complete(0, 11016667, report); // still an independent event, its acceptance owns the scope
++    assert(t.lanes[0].last == View::independentHome);
++    run(View::pairedLibrary, 61, 19000000, 33334, 33334);
++    run(View::pairedLibrary, 61, 9000000, 33334, 33334); // backwards clock resets period
++    assert(t.reports == 2);
++    t.reset();
++    assert(t.reports == 2 && t.enabled && !t.lanes[0].stamp && t.scope == View::off);
++    for (unsigned i = 0; i < 20; ++i)
++        run(View::pairedLibrary, 121, 30000000 + i*5000000u, 33334, 33334);
++    assert(t.reports == 24);
++    std::puts("PASS trace isolates lanes/views, drops idle/backwards/duplicates, optional and bounded");
++}
