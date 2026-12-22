@@ -1,0 +1,85 @@
+name: RG DS and RG DS Plus only • Peel 3DS 0.3.0 OTA proof
+on:
+  push:
+    branches: ['review/rgds-peel-v030-artifact-host']
+    paths: ['.github/workflows/rgds-peel-v030-artifact-host.yml']
+permissions:
+  contents: read
+concurrency:
+  group: rgds-peel-v030-artifact-only
+  cancel-in-progress: false
+jobs:
+  repack:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/rgds-peel-v030-artifact-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [rgds, rgds-plus]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          repository: dj5927/BananaLinux
+          ref: c209199b1362d1191f35a053abb17a52d98e4ee8
+          path: review
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          repository: dj5927/BananaLinux
+          ref: 760dc2ac87b16a6bfc1c7bbf57b1f8f165b02a32
+          path: baseline
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          repository: dj5927/BananaLinux
+          ref: 64b4d461514acc71a15f5930030d4aff8ad9584e
+          fetch-depth: 2
+          path: deployment
+      - name: Install SquashFS tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Preserve .38 and repack tested source only
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          p="$GITHUB_WORKSPACE/review/docs/review/rgds-peel-v030"
+          test -s "$p/rgds-peel-v030-origin-only.patch"
+          printf '%s  %s\n' a8ff9466f15072ba5f57de19971cfc7f422c5e36c0016709899ea4633af77f39 "$p/rgds-peel-v030-origin-only.patch" | sha256sum -c
+          git -C baseline apply --check "$p/rgds-peel-v030-origin-only.patch"
+          git -C baseline apply "$p/rgds-peel-v030-origin-only.patch"
+          test "$(git -C deployment rev-parse HEAD)" = '64b4d461514acc71a15f5930030d4aff8ad9584e'
+          test "$(git -C deployment rev-parse HEAD^)" = '760dc2ac87b16a6bfc1c7bbf57b1f8f165b02a32'
+          test "$(cat deployment/VERSION)" = '0.8.0.39'
+          launcher='system/rootfs/usr/libexec/banana/peel-3ds'
+          cmp "baseline/$launcher" "deployment/$launcher"
+          cmp baseline/tools/stage-peel-offline.py deployment/tools/stage-peel-offline.py
+          test "$(git -C deployment hash-object "$launcher")" = '255168e1cd3568b9b0a2c54502a8c5fe46bce473'
+          printf '%s  %s\n' 85d84819b59b2fe33e351f883528409c658b42beff15b1c284e4625aac165b90 "deployment/$launcher" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/peel-artifact"
+          test "$(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}')" -ge $((11*1024*1024))
+          pkg="banana-$BOARD-0.8.0.38.update.tar"
+          curl --proto '=https' --proto-redir '=https' --retry 1 --fail --silent --show-error --max-time 300 --max-filesize 643000000 -L -o "$RUNNER_TEMP/$pkg" "https://github.com/dj5927/BananaLinux/releases/download/v0.8.0.38/$pkg"
+          python3 "$p/repack-rgds-peel-v030.py" "$BOARD" "$RUNNER_TEMP/$pkg" "deployment/$launcher" "$RUNNER_TEMP/peel-artifact"
+          (cd "$RUNNER_TEMP/peel-artifact" && sha256sum -c "SHA256SUMS-512-$BOARD.txt")
+          python3 "$p/filebacked-ab.py" "$GITHUB_WORKSPACE/baseline" "$RUNNER_TEMP"
+          python3 "$p/candidate-readback.py" "$GITHUB_WORKSPACE/baseline" "$RUNNER_TEMP/$pkg" \
+            "$RUNNER_TEMP/peel-artifact/banana-$BOARD-0.8.0.39.update.tar" "$RUNNER_TEMP" "$BOARD"
+          ota="$RUNNER_TEMP/peel-artifact/banana-$BOARD-0.8.0.39.update.tar"
+          root="$RUNNER_TEMP/peel-readback.squashfs"
+          tar -xOf "$ota" "banana-$BOARD-0.8.0.39/rootfs.squashfs" >"$root"
+          unsquashfs -cat "$root" "$launcher" | cmp - "deployment/$launcher"
+          test "$(unsquashfs -cat "$root" etc/banana/version)" = '0.8.0.39'
+          test "$(unsquashfs -cat "$root" etc/banana/board)" = "$BOARD"
+          printf '### Board: %s\nRG deployment source: %s\n\n' "$BOARD" '64b4d461514acc71a15f5930030d4aff8ad9584e' >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/peel-artifact/SHA256SUMS-512-$BOARD.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Store RG DS / RG DS Plus trial candidate for review only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rgds-only-peel-v030-${{ matrix.board }}-candidate
+          if-no-files-found: error
+          retention-days: 2
+          path: |
+            ${{ runner.temp }}/peel-artifact/banana-${{ matrix.board }}-0.8.0.39.update.tar
+            ${{ runner.temp }}/peel-artifact/SHA256SUMS-512-${{ matrix.board }}.txt
