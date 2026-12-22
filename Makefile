@@ -26,6 +26,7 @@ test: prepare
 	python3 tests/test-peel-duo-display.py
 	python3 build/source/tools/duolite/test-systems-registry.py
 	python3 -B build/source/tools/duolite/test-runtime-launchers.py
+	python3 -B build/source/tools/duolite/test-bananafront-opt-in.py
 	python3 -B build/source/system/tests/port-gpu-duolite-test.py
 	python3 -B build/source/system/tests/duolite-nanods-routing-test.py
 	bash build/source/ui/tests/update-apply.sh

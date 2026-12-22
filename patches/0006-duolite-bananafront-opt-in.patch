@@ -1,0 +1,141 @@
+--- a/buildroot/package/bananafront/bananafront.mk
++++ b/buildroot/package/bananafront/bananafront.mk
+@@ -17,7 +17,7 @@
+ define BANANAFRONT_BUILD_CMDS
+ 	$(TARGET_MAKE_ENV) $(MAKE) -C $(@D) device OUT=$(@D)/build/target \
+ 		CC="$(TARGET_CC)" AR="$(TARGET_AR)" \
+-		A55_CFLAGS="$(TARGET_CFLAGS) -mcpu=cortex-a55 -O2" A55_LDFLAGS="$(TARGET_LDFLAGS)" \
++		A55_CFLAGS="$(TARGET_CFLAGS) $(if $(filter y,$(BR2_BANANA_DUOLITE)),,-mcpu=cortex-a55) -O2" A55_LDFLAGS="$(TARGET_LDFLAGS)" \
+ 		A55_DRM_CFLAGS="-I$(STAGING_DIR)/usr/include/libdrm" VERSION=$(BANANAFRONT_VERSION)
+ endef
+ 
+--- a/system/rootfs/usr/libexec/banana/run-retroarch
++++ b/system/rootfs/usr/libexec/banana/run-retroarch
+@@ -74,8 +74,8 @@
+     mkdir -p /data/bios/fbneo
+     [ -f /data/bios/fbneo/hiscore.dat ] || cp /usr/share/banana/fbneo/hiscore.dat /data/bios/fbneo/hiscore.dat
+ fi
+-case $BANANA_SYSTEM in
+-n64|psx|"") ;;
++case "$DUOLITE:$BANANA_SYSTEM" in
++1:*|*:n64|*:psx|*:) ;;
+ *)
+     case $(setting ra_frontend) in
+     bananafront) bf=1 ;;
+@@ -111,6 +111,35 @@
+     if [ "$MENU" = 1 ]; then
+         exec /usr/libexec/banana/run-retroarch-duolite --menu
+     fi
++    if [ "$(setting ra_frontend)" = bananafront_duo_test ]; then
++        # Only the bundled, software-rendered 2D core routes are trialled.
++        # The old bananafront value and Auto do not opt existing users in.
++        eligible=0
++        case "$BANANA_SYSTEM:$CORE" in
++          gb:/usr/lib/libretro/gambatte_libretro.so|gbc:/usr/lib/libretro/gambatte_libretro.so|\
++gba:/usr/lib/libretro/gpsp_libretro.so|gba:/usr/lib/libretro/mgba_libretro.so|\
++nes:/usr/lib/libretro/fceumm_libretro.so|nes:/usr/lib/libretro/banananes_libretro.so|\
++snes:/usr/lib/libretro/snes9x_libretro.so|megadrive:/usr/lib/libretro/genesis_plus_gx_libretro.so|\
++megadrive:/usr/lib/libretro/picodrive_libretro.so) eligible=1 ;;
++        esac
++        if [ "$eligible" = 1 ] && [ -x /usr/bin/bananafront ] &&
++            [ -x /usr/libexec/banana/run-bananafront ] &&
++            ! grep -Eq '^[[:space:]]*cheevos_hardcore_mode_enable[[:space:]]*=[[:space:]]*"?true"?([[:space:]]|$)'                  /data/retroarch/retroarch.cfg /data/home/.config/retroarch/retroarch.cfg 2>/dev/null; then
++            mon=$(emu_override video_monitor_index)
++            [ -n "$mon" ] || mon=$(sed -n '/^video_monitor_index = "\([0-9]\)"/{s//\1/;h};${x;p}' /data/retroarch/retroarch.cfg 2>/dev/null)
++            if [ "${mon:-2}" = 2 ] && [ "${BANANA_TOP:-}" = DSI-1 ] &&
++                [ "${BANANA_TOP_ROTATION:-}" = 270 ] &&
++                BANANAFRONT_DUOLITE_PORTRAIT=1 /usr/bin/bananafront --duo-display-probe >&2; then
++                echo 'BananaFront (Duo test): native portrait preflight passed' >&2
++                BANANAFRONT_BIN=/usr/bin/bananafront BANANAFRONT_DUOLITE_PORTRAIT=1                     exec /usr/libexec/banana/run-bananafront "$CORE" "$ROM"
++            fi
++            # Once the frontend was started no exit status is retried; a
++            # second emulator must never replay a session or reuse its saves.
++            echo 'BananaFront (Duo test) display preflight did not qualify; using RetroArch' >&2
++        else
++            echo 'BananaFront (Duo test) does not support this core/configuration; using RetroArch' >&2
++        fi
++    fi
+     exec /usr/libexec/banana/run-retroarch-duolite "$CORE" "$ROM"
+ fi
+ # ParaLLEl defaults to BananaFront with an eligible panel; preserve explicit RetroArch
+--- a/system/rootfs/usr/libexec/banana/run-bananafront
++++ b/system/rootfs/usr/libexec/banana/run-bananafront
+@@ -32,6 +32,18 @@
+     done
+ fi
+ [ -f "$CORE" ] || { echo "no core $1" >&2; exit 1; }
++# Only the exact Duo route in run-retroarch sets the portrait trial flag,
++# after its display preflight and before this launcher touches any saves.
++duo_trial=0
++if [ "${BANANAFRONT_DUOLITE_PORTRAIT:-}" = 1 ]; then
++    duo_trial=1
++    [ "$(cat /etc/banana/board 2>/dev/null)" = duolite ] &&
++      [ "${BANANA_TOP:-}" = DSI-1 ] && [ "${BANANA_TOP_ROTATION:-}" = 270 ] || exit 69
++    export BANANAFRONT_SHADER= BANANAFRONT_PLANE_SCALE=0 BANANAFRONT_BORDER=off
++    export BANANAFRONT_FLOOR=0 BANANAFRONT_CPUGOV=0 BANANAFRONT_MATCH_RATE=0
++    unset BANANA_FBNEO_DUAL
++fi
++
+ if command -v ra_profile_prepare >/dev/null 2>&1; then
+     rp_core=${CORE##*/}; rp_core=${rp_core%_libretro.so}
+     ra_profile_prepare bananafront "$rp_core" "${BANANA_ROM:-$ROM}" || exit 1
+@@ -203,7 +215,7 @@
+ # buttons read that much later: GBC 16.7 -> 7.5 ms from the read to the picture (bananafront_lowlat, on by default)
+ [ "${BANANAFRONT_LOWLAT_SET:-$(setting bananafront_lowlat)}" != off ] && set -- --lowlat "$@"
+ # BananaFront's own clock governor (the lowest clock that keeps every frame on time, per game): bananafront_cpugov
+-[ "$(setting bananafront_cpugov)" = on ] && set -- --cpugov "$@"
++[ "$duo_trial" = 0 ] && [ "$(setting bananafront_cpugov)" = on ] && set -- --cpugov "$@"
+ # RetroAchievements: the setup's account (banana/accounts.conf, as run-retroarch gives RetroArch): its name, RetroArch's
+ # token for it and the password, in the environment only (bananafront takes them out of its own at once); off when
+ # RetroArch's cheevos_enable is false (Settings > Other systems > RetroAchievements); hardcore as RetroArch has it
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -872,9 +872,16 @@
+ 		items.back().hints = { "Save states, rewind and cheats still work.", "Those are locked, and unlocks count as hardcore on retroachievements.org." };
+ 		add(O, "gamepad", "Quick resume", "What quitting a game does.", "/data/retroarch/retroarch.cfg", "savestate_auto_save", { "Off", "On" }, { "false", "true" });
+ 		items.back().hints = { "Quitting ends the game. Next time it starts from its title screen.", "Quitting keeps your place. Next time the game carries on from there (not in Hardcore)." };
++        if (board_() == "duolite") {
++            if (access("/usr/bin/bananafront", X_OK) == 0 && access("/usr/libexec/banana/run-bananafront", X_OK) == 0)
++                add(O,"gamepad","Frontend","Duo test: selected 2D cores, top screen only. Choose Auto or RetroArch to revert.",
++                    menu,"ra_frontend",{"Auto","RetroArch","BananaFront (Duo test)"},{"auto","retroarch","bananafront_duo_test"});
++        } else {
+ 		add(O, "gamepad", "Frontend", "What runs the systems other than the DS, N64 and PlayStation.",
+ 			menu, "ra_frontend", { "Auto", "BananaFront", "RetroArch" }, { "auto", "bananafront", "retroarch" });
+ 		items.back().hints = { "BananaFront for the systems tested on it, RetroArch for the rest.", "BananaOS's own: lighter on the battery and quicker to start, with RetroArch's saves and settings.", "Always RetroArch, with its own menu and Core Downloader." };
++        }
++
+ 		add(O, "gamepad", "Second screen", "What the other screen shows while a game plays.", "", "ra_second", {}, {}, Item::PAGE);
+ 		add(O, "picture", "Picture & sound", "How RetroArch's games look and sound: a shader, a screen border, VSync and the audio latency.", "", "ra_picture", {}, {}, Item::PAGE);
+ 		{
+@@ -991,10 +998,20 @@
+ 				if(id=="pico-8") {
+ 					add(sec.c_str(),"gamepad","PICO-8 engine","Auto uses official PICO-8 if installed, otherwise Fake-08. Other settings below apply to Fake-08.",df,(id+".pico_engine").c_str(),{"Auto","Fake-08"},{"auto","fake08"});
+ 				}
++                if (board_() == "duolite") {
++                    if (id=="n64")
++                        add(sec.c_str(),"gamepad","Frontend","Both N64 cores use native RetroArch on Duo.",df,
++                            "n64.n64_frontend",{"Auto","RetroArch"},{"auto","retroarch"});
++                    const bool duo2d=id=="gb"||id=="gbc"||id=="gba"||id=="nes"||id=="snes"||id=="megadrive";
++                    if (duo2d && access("/usr/bin/bananafront",X_OK)==0 && access("/usr/libexec/banana/run-bananafront",X_OK)==0)
++                        option("Frontend","Duo test: top screen only. Choose Auto or RetroArch to revert.", "ra_frontend",
++                               {"Auto","RetroArch","BananaFront (Duo test)"},{"auto","retroarch","bananafront_duo_test"});
++                } else {
+ 				if(id=="n64")
+ 					add(sec.c_str(),"gamepad","Frontend","Auto uses BananaFront for the included ParaLLEl N64 when available. Mupen64Plus-Next keeps RetroArch unless BananaFront is selected.",df,"n64.n64_frontend",{"Auto","RetroArch","BananaFront GLES (test)"},{"auto","retroarch","bananafront"});
+ 				if(id!="n64" && id!="psx")
+ 					option("Frontend","Choose the frontend for this system.", "ra_frontend",{"Auto","BananaFront","RetroArch"},{"auto","bananafront","retroarch"});
++                }
+ 				if (id == "dos") {
+ 					add(sec.c_str(),"gamepad","Bottom screen at startup","Start with the Banana menu or combined keyboard and trackpad.",df,"dos.computer_panel",{"Game panel","Keyboard + trackpad"},{"menu","combined"});
+ 				} else {
+--- a/ui/src/settings_defaults.cpp
++++ b/ui/src/settings_defaults.cpp
+@@ -40,7 +40,7 @@
+ 		const char* const ACCENT_TEXT[] = { "auto", "dark", "light", nullptr };
+ 		const char* const ACCENTS[] = { "yellow", "orange", "blue", "red", "green", "purple", "pink", nullptr };
+ 		const char* const SHADERS[] = { "off", "lcd", "crt", "sharp", "auto", nullptr };
+-		const char* const FRONTEND[] = { "auto", "bananafront", "retroarch", nullptr };
++		const char* const FRONTEND[] = { "auto", "bananafront", "retroarch", "bananafront_duo_test", nullptr };
+ 		const char* const NDS[] = { "superdrastic", "bananads", nullptr };
+ 		const char* const PANEL[] = { "panel", "off", nullptr };
+ 		const char* const PANEL_THEME[] = { "theme", "dark", nullptr };

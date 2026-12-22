@@ -1,0 +1,83 @@
+name: Firmware alpha.2 regression QA
+on:
+  push:
+    branches: [fix/duolite-alpha1-hardware-regressions]
+    paths: [VERSION]
+permissions:
+  contents: read
+concurrency:
+  group: firmware-regression-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+  build:
+    needs: checks
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Check candidate version
+        run: |
+          test "$(cat VERSION)" = "$(cat overlay/buildroot/board/duolite/RELEASE)"
+      - name: Free runner space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Restore downloads and compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/work/native-dl/*/*.tar.*
+            build/work/native-dl/*/*.zip
+            build/work/native-ccache
+          key: duolite-${{ runner.os }}-${{ hashFiles('sources.json', 'overlay/buildroot/**', 'patches/**') }}
+          restore-keys: duolite-${{ runner.os }}-
+      - name: Build, verify and package firmware with corresponding sources
+        env:
+          JOBS: '4'
+        shell: bash
+        run: |
+          set +e
+          # Qualify the new launcher and kernel first; reuse /work/native in packaging.
+          {
+            sh scripts/build.sh bananafront linux && make release
+          } 2>&1 | tee "$RUNNER_TEMP/duolite-release.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if (( result != 0 )); then
+            {
+              printf '### Duo Lite firmware build failed (exit %s)\n\n```text\n' "$result"
+              grep -Ei 'fatal error:|error:|no such file or directory|command not found|undefined reference|no space left|no rule to make target|patch failed|malformed patch|hash mismatch|checksum mismatch|404 not found|^make(\[[0-9]+\])?: \*\*\*' "$RUNNER_TEMP/duolite-release.log" | tail -40 || true
+              printf '\n--- Final build output ---\n'
+              tail -45 "$RUNNER_TEMP/duolite-release.log"
+              printf '\n```\n'
+            } > "$RUNNER_TEMP/duolite-release-failure.txt"
+            cat "$RUNNER_TEMP/duolite-release-failure.txt" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$result"
+      - name: Upload bounded QA failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: duolite-build-failure
+          retention-days: 3
+          path: ${{ runner.temp }}/duolite-release-failure.txt
+          if-no-files-found: ignore
+      - name: Verify complete staged artifact hashes
+        working-directory: dist
+        run: sha256sum --strict -c SHA256SUMS-duolite.txt
+      - name: Upload QA-only branch artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: duolite-firmware
+          compression-level: 0
+          retention-days: 7
+          path: dist/*
+          if-no-files-found: error

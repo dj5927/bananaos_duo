@@ -140,6 +140,7 @@ for rel in ['usr/libexec/banana/wifi','usr/libexec/banana/ssh','usr/libexec/bana
             'usr/libexec/banana/run-nds','usr/libexec/banana/bluetooth','usr/libexec/banana/portmaster-bootstrap',
             'usr/libexec/banana/run-dodakvarter','usr/libexec/banana/run-activity','usr/libexec/banana/run-port','usr/libexec/banana/one-panel',
             'usr/libexec/banana/retroarch-duolite','usr/libexec/banana/run-retroarch',
+            'usr/libexec/banana/run-bananafront',
             'usr/libexec/banana/update','usr/libexec/banana/update-duolite-boot',
             'usr/libexec/banana/run-retroarch-duolite','usr/libexec/banana/run-ps1',
             'usr/libexec/banana/port-keyboard',
@@ -154,6 +155,12 @@ for rel in ['usr/bin/banana-ui','usr/bin/bananads','usr/sbin/bananad','usr/bin/d
             'usr/bin/dbus-daemon','usr/libexec/bluetooth/bluetoothd',
             'usr/lib/alsa-lib/libasound_module_pcm_bluealsa.so']:
     assert cat(rel)[:4] == b'\x7fELF',rel
+bf = cat('usr/bin/bananafront')
+assert bf[:6] == b'\x7fELF\x02\x01' and bf[18:20] == b'\xb7\x00'
+assert b'--duo-display-probe' in bf and b'Duo top panel software 270-degree' in bf
+assert b'bananafront_duo_test' in cat('usr/libexec/banana/run-retroarch')
+assert not any(line.strip() == b'ra_frontend = bananafront_duo_test'
+               for line in cat('etc/banana/settings.conf').splitlines())
 assert cat('etc/banana/stage').strip() == b'Alpha'
 assert b'Duo Lite' in cat('etc/banana/build')
 assert b'--top-width' in cat('usr/bin/banana-ui')
