@@ -1,0 +1,28 @@
+diff --git a/libretro.c b/libretro.c
+--- a/libretro.c
++++ b/libretro.c
+@@ -1283,11 +1283,23 @@
+ static int LoadCD(CDIFVec *CDInterfaces)
+ {
+  char bios_path[4096];
++ const char *firmware = bios_path;
++ const char *card = getenv("BANANA_DUO_PCE_CARD");
++ const char *mode = getenv("BANANA_DUO_PCE_CARD_MODE");
+  MDFN_MakeFName(bios_path, sizeof(bios_path), MDFNMKF_FIRMWARE, 0, setting_pce_fast_cdbios);
+ 
++ /* Only the native Duo PCE-CD launcher supplies this disposable alias.
++  * A folder default never overrides a different native card version or
++  * the existing shared SysCard3; a per-game choice intentionally wins. */
++ if(card && mode && *card && filestream_exists(card) &&
++       (!strcmp(mode, "preferred") ||
++        (!strcmp(mode, "fallback") && !strcmp(setting_pce_fast_cdbios, "syscard3.pce") &&
++         !filestream_exists(bios_path))))
++    firmware = card;
++
+  LoadCommonPre();
+ 
+- if(!HuCLoadCD(bios_path))
++ if(!HuCLoadCD(firmware))
+   return(0);
+ 
+  PCECD_Drive_SetDisc(true, NULL, true);

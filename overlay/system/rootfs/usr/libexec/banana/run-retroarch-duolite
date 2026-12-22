@@ -90,6 +90,33 @@ if [ "$MENU" = 1 ]; then
 else
     set -- -L "$CORE" "$ROM"
 fi
+# Restore only the PCE-CD System Card selection that the Duo's early
+# native exec otherwise skips. Do not load RG DS's full RA config/remaps.
+unset BANANA_DUO_PCE_CARD BANANA_DUO_PCE_CARD_MODE
+PCE_CARD_STAGE=
+if [ "$MENU:${BANANA_SYSTEM:-}:${CORE##*/}" = "0:pcenginecd:mednafen_pce_fast_libretro.so" ]; then
+    if card=$(/usr/bin/python3 /usr/libexec/banana/ra-settings.py prepare \
+        --duo-pce-card --system pcenginecd --core mednafen_pce_fast --game "$ROM" --shell); then
+        case "$card" in
+            "preferred /run/banana/ra-pce-card-"*"/pce-cd-bios/syscard3.pce"|\
+            "fallback /run/banana/ra-pce-card-"*"/pce-cd-bios/syscard3.pce")
+                candidate=${card#* }
+                if [ -f "$candidate" ] && [ ! -L "$candidate" ]; then
+                    card_dir=${candidate%/pce-cd-bios/syscard3.pce}
+                    card_leaf=${card_dir##*/}
+                    case "$card_leaf" in
+                        ra-pce-card-????????)
+                            if [ "$card_dir" = "/run/banana/$card_leaf" ]; then
+                                PCE_CARD_STAGE=$card_dir
+                                BANANA_DUO_PCE_CARD=$candidate
+                                BANANA_DUO_PCE_CARD_MODE=${card%% *}
+                                export BANANA_DUO_PCE_CARD BANANA_DUO_PCE_CARD_MODE
+                            fi ;;
+                    esac
+                fi ;;
+        esac
+    fi
+fi
 retroarch --verbose --log-file /run/banana/retroarch.log "$@" < "$FIFO" >&4 &
 P=$!
 trap 'kill -TERM "$P" 2>/dev/null || :' TERM INT HUP
@@ -99,4 +126,5 @@ while kill -0 "$P" 2>/dev/null; do wait "$P"; result=$?; done
 exec 3>&- 4>&-
 [ "$LEASED" = 1 ] || rm -f "$FIFO"
 rm -f "$CFG" /run/banana/ra-buttons
+[ -z "$PCE_CARD_STAGE" ] || rm -rf -- "$PCE_CARD_STAGE"
 exit "$result"
