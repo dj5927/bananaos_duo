@@ -1,0 +1,10 @@
+--- a/src/platform/sdl/sdl2_ui.cpp
++++ b/src/platform/sdl/sdl2_ui.cpp
+@@ -537,2 +537,7 @@
+ #include "banana_sa_control.h"
++// Only a built ARM Player carrying this retained capability version may
++// expose the opt-in Duo compact-menu control receipt during image assembly.
++[[gnu::used, gnu::retain]] static constexpr char kBananaDuoControlReceipt[] =
++    "easyrpg-compact-control-v1";
++
+ bool Sdl2Ui::ProcessEvents() {

@@ -1,0 +1,510 @@
+--- a/ui/src/settings.h
++++ b/ui/src/settings.h
+@@ -185,9 +185,15 @@
+ 		GameAction gameTouch(float x, float y, bool down);	// device px on the panel's screen
+ 		GameAction saTopTouch(float x,float y,bool down);
+ 		bool rpgMenuActive() const { return gRpgMenu; }
++        // Set after gameOpen by the qualified Duo lower-panel product route.
++        void easyRpgCompactTrial(bool on) { gEasyRpgCompact=on && gSysId=="easyrpg" && gScreen==1; }
++        GameAction easyRpgTakeAction() { return kyuhachiTakeAction(); }
+ 		int saQuickSlot() const { return gSaSlot; }
+ 		bool saQuickFast() const { return gSaFast; }
+-		bool rpgPauseRequested() const { return gRpgPaused || gRpgMenu || gRpgConfirm != 0 || gQuitConfirm; }
++		bool rpgPauseRequested() const {
++            return gRpgPaused || gRpgMenu || gRpgConfirm != 0 || gQuitConfirm ||
++                   (runningGameSettingsOpen() && easyRpgPausePage());
++        }
+ 		bool psp20Settings() const;
+         bool psp20ForGame(const std::string& rom);
+ 		void portHotkeyOnly(bool on) { gPortBlind=on; }
+@@ -202,7 +208,7 @@
+ 		void portCover(const std::string& path);
+ 		bool rpgTopMenu() const { return gRpgTopMenu; }
+ 		void rpgSetTopMenu(bool on) { gRpgTopMenu=on; }
+-		void rpgMenuToggle() { gRpgConfirm=0; gRpgMenu=!gRpgMenu; gDown=-1; }
++		void rpgMenuToggle();
+ 		void rpgMenuKey(Key key);
+ 		bool rpgKeyEvent(const InputEvent& ev, GameAction& action);
+ 		int rpgConfirmation() const { return gRpgConfirm; }
+@@ -410,7 +416,12 @@
+ 		GameAction kyuhachiAction=G_NONE, kyuhachiAfterSave=G_NONE;
+ 		int kyuhachiConfirm=0;
+ 		bool kyuhachiPausePage() const { return pgRunning && raStandalone=="kyuhachi"; }
+-        bool compactRaPage() const { return kyuhachiPausePage() || raStandalone=="pocket-native" || raStandalone=="dscore"; }
++        bool easyRpgPausePage() const {
++            return gEasyRpgCompact && pgRunning && raFromGame && raSystem=="easyrpg" && raStandalone=="rpg-profile";
++        }
++        bool standalonePausePage() const { return kyuhachiPausePage() || easyRpgPausePage(); }
++        std::vector<int> raVisibleSaTabs() const;
++        bool compactRaPage() const { return standalonePausePage() || raStandalone=="pocket-native" || raStandalone=="dscore"; }
+         bool pocketNativeGamePage() const { return !pgRunning && pgSystem=="3ds_native" && !pgPath.empty(); }
+         static constexpr int COMPACT_TAB_Y=62, COMPACT_TAB_H=34, COMPACT_LIST_Y=106;
+         static constexpr int COMPACT_ROW_H=34, COMPACT_ROWS=8, COMPACT_HELP_Y=382, COMPACT_FOOTER_Y=422;
+@@ -1146,7 +1157,7 @@
+ 		GameAction saTouch(float x,float y,bool down,bool top=false);
+ 		void saMenuFrame(int screen);
+ 		void saMenuNavFrame();
+-		int gRpgPage = 0;
++		int gEasyRpgCompact = 0;
+ 		int gRpgConfirm = 0;
+ 		bool gRpgDirty = false;
+ 		bool gRpgMenu = false, gRpgPaused = false, gRpgTopMenu = false;
+--- a/ui/src/settings_retroarch.cpp
++++ b/ui/src/settings_retroarch.cpp
+@@ -107,6 +107,10 @@
+     raEdits.clear();raRemoved.clear();raResetPending=raCloseAfterSave=raSaving=false;
+     page=RASETTINGS;
+     if(raStandalone=="rpg-profile") {
++        if(easyRpgPausePage()) {
++            kyuhachiAction=kyuhachiAfterSave=G_NONE;
++            kyuhachiConfirm=0;
++        }
+         // Reuse the same validated RPG choices and per-game store used by
+         // the X menu. Never promote these settings to emulator defaults.
+         raCoreName=system=="mkxp"?"MKXP":"EasyRPG";
+@@ -228,7 +232,7 @@
+     }
+     if(raOpenControls) {
+         if(!raStandalone.empty()) {
+-            const auto visible=visibleSaTabs(raOptions,raStandalone=="3ds",kyuhachiPausePage());
++            const auto visible=raVisibleSaTabs();
+             const auto input=std::find(visible.begin(),visible.end(),2);
+             raTab=input==visible.end()?0:int(input-visible.begin());
+         } else raTab=2;
+@@ -246,14 +250,25 @@
+     return true;
+ }
+ 
++std::vector<int> Settings::raVisibleSaTabs() const {
++    auto tabs=visibleSaTabs(raOptions,raStandalone=="3ds",kyuhachiPausePage());
++    if(easyRpgPausePage()) tabs.insert(tabs.begin(),-1);
++    return tabs;
++}
++
+ void Settings::rebuildRaRows() {
+     raRows.clear();
+     const bool sa=!raStandalone.empty();
+-    const auto visible=visibleSaTabs(raOptions,raStandalone=="3ds",kyuhachiPausePage());
++    const auto visible=raVisibleSaTabs();
+     raTab=std::min(raTab,sa?int(visible.size())-1:raCount-1);
+     const bool input=sa?visible[raTab]==2:raTab==2;
+     const bool flatInput=sa&&input&&!hasFrontendHotkeys(raOptions);
+-    if(kyuhachiPausePage() && raTab==0) {
++    if(easyRpgPausePage() && raTab==0) {
++        const bool ko=lang::current().code=="ko";
++        raRows={{-1,"play",ko?"계속하기":"Resume",ko?"게임으로 돌아갑니다.":"Return to the game."},
++                {-1,"reset-game",ko?"다시 시작":"Restart",ko?"저장 후 다시 시작하면 변경한 설정이 적용됩니다.":"Save your game. Changed settings apply on restart."},
++                {-1,"quit",ko?"끝내기":"Quit",ko?"게임을 종료하고 목록으로 돌아갑니다.":"Return to the game list."}};
++    } else if(kyuhachiPausePage() && raTab==0) {
+         raRows={{-1,"play","계속하기","게임으로 돌아갑니다."},
+                 {-1,"fps","FPS 표시 전환","게임의 프레임 표시를 켜거나 끕니다."},
+                 {-1,"fast","빨리 감기 전환","배속을 켜거나 끕니다."},
+@@ -304,7 +319,7 @@
+ }
+ 
+ Settings::Result Settings::pressRaSettings(Key k) {
+-    if(kyuhachiPausePage() && raTab==0 && k!=Key::L && k!=Key::R &&
++    if(standalonePausePage() && raTab==0 && k!=Key::L && k!=Key::R &&
+        k!=Key::START && k!=Key::MENU && (k!=Key::B || kyuhachiConfirm!=0)) return pressKyuhachiPause(k);
+     if(raBusy) {
+         if (homeDefaultsRa && !raSaving && k == Key::B) {
+@@ -319,8 +334,8 @@
+         }
+         return NONE;
+     }
+-    if(kyuhachiPausePage() && k==Key::MENU) {kyuhachiConfirm=0;raResetAsk=false;k=Key::START;}
+-    if(kyuhachiPausePage() && kyuhachiConfirm) return NONE;
++    if(standalonePausePage() && k==Key::MENU) {kyuhachiConfirm=0;raResetAsk=false;k=Key::START;}
++    if(standalonePausePage() && kyuhachiConfirm) return NONE;
+     if(raResetAsk) {
+         if(k==Key::B) {raResetAsk=false;return MOVED;}
+         if(k==Key::A) {
+@@ -349,7 +364,7 @@
+                     else if(raResetPending||raRemoved.count(o.key))
+                         ok=setRpgGameOption(raSystem,gameKey,o.key,"",true)&&ok;
+                 }
+-                if(!ok) {raError="Could not save game settings.";return MOVED;}
++                if(!ok) {kyuhachiAfterSave=G_NONE;raError="Could not save game settings.";return MOVED;}
+                 pgChanged=true;
+                 finishRaSettings();
+                 return MOVED;
+@@ -366,7 +381,7 @@
+     }
+     if(k==Key::L||k==Key::R) {
+         if(raGroup==pceCardDirect) return NONE;
+-        const int tabs=raStandalone.empty()?raCount:int(visibleSaTabs(raOptions,raStandalone=="3ds",kyuhachiPausePage()).size());
++        const int tabs=raStandalone.empty()?raCount:int(raVisibleSaTabs().size());
+         raTab=(raTab+(k==Key::L?tabs-1:1))%tabs;raGroup.clear();raChanges=false;raSel=raTop=0;rebuildRaRows();return MOVED;
+     }
+     const int n=int(raRows.size());
+@@ -440,6 +455,7 @@
+         if(key==Key::B) {kyuhachiConfirm=0;return MOVED;}
+         if(key==Key::A) {
+             kyuhachiAfterSave=kyuhachiConfirm==1?G_RESET:G_QUIT;
++            if(easyRpgPausePage()) gRpgPaused=false;
+             kyuhachiConfirm=0;
+             return pressRaSettings(Key::START);
+         }
+@@ -451,21 +467,25 @@
+         return MOVED;
+     }
+     if(key!=Key::A || raRows.empty()) return NONE;
+-    switch(raSel) {
+-        case 0: return pressRaSettings(Key::START);
+-        case 1: kyuhachiAction=G_FPS;break;
+-        case 2: kyuhachiAction=G_FFWD;break;
+-        case 3: kyuhachiAction=G_SAVE;break;
+-        case 4: kyuhachiAction=G_LOAD;break;
+-        case 5: kyuhachiConfirm=1;break;
+-        case 6: kyuhachiConfirm=2;break;
++    const auto& action=raRows[raSel].id;
++    if(action=="play") {
++        if(easyRpgPausePage()) gRpgPaused=false;
++        return pressRaSettings(Key::START);
++    }
++    if(action=="reset-game") kyuhachiConfirm=1;
++    else if(action=="quit") kyuhachiConfirm=2;
++    else if(kyuhachiPausePage()) {
++        if(action=="fps") kyuhachiAction=G_FPS;
++        else if(action=="fast") kyuhachiAction=G_FFWD;
++        else if(action=="save") kyuhachiAction=G_SAVE;
++        else if(action=="load") kyuhachiAction=G_LOAD;
+     }
+     return MOVED;
+ }
+ 
+ Settings::Result Settings::touchRaSettings(float x,float y) {
+     if(compactRaPage()) {
+-        const bool pause=kyuhachiPausePage();
++        const bool pause=standalonePausePage();
+         const bool actions=pause && raTab==0;
+         if(y>=COMPACT_FOOTER_Y && y<=466) {
+             if(x>=205 && x<415 && (actions || raResetAsk || kyuhachiConfirm)) return NONE;
+@@ -475,7 +495,7 @@
+         if((pause && kyuhachiConfirm) || raResetAsk)
+             return y>=265&&y<=319?pressRaSettings(x<320?Key::B:Key::A):NONE;
+         if(y>=COMPACT_TAB_Y && y<COMPACT_TAB_Y+COMPACT_TAB_H && x>=16 && x<624 && !raBusy) {
+-            const int count=int(visibleSaTabs(raOptions,false,pause).size());
++            const int count=int(raVisibleSaTabs().size());
+             raTab=std::min(count-1,int((x-16)/(608.f/count)));
+             raGroup.clear();raChanges=false;raSel=raTop=0;rebuildRaRows();return MOVED;
+         }
+@@ -501,7 +521,7 @@
+     }
+     if(y>=64&&y<=108) {
+         if(raGroup==pceCardDirect) return NONE;
+-        const int tabs=raStandalone.empty()?raCount:int(visibleSaTabs(raOptions,raStandalone=="3ds",kyuhachiPausePage()).size());
++        const int tabs=raStandalone.empty()?raCount:int(raVisibleSaTabs().size());
+         const float tabWidth=raStandalone.empty()?101.f:606.f/tabs;
+         raTab=std::max(0,std::min(tabs-1,int((x-18)/tabWidth)));raGroup.clear();raChanges=false;raSel=raTop=0;rebuildRaRows();return MOVED;
+     }
+@@ -531,7 +551,7 @@
+         auto i=std::find(o.values.begin(),o.values.end(),v);
+         return i==o.values.end()?v:o.names[i-o.values.begin()];
+     };
+-    if(!kyuhachiPausePage()) {
++    if(!standalonePausePage()) {
+         be->beginScreen(0);
+         box("screen",false,0,0,640,480);box("hero",false,18,20,604,436);
+         icon("gamepad",50,HEAD_ICON_Y,3);
+@@ -562,14 +582,15 @@
+         return y;
+     };
+     if(compactRaPage()) {
+-        const bool pause=kyuhachiPausePage();
++        const bool pause=standalonePausePage();
+         const bool actions=pause && raTab==0;
+         const bool common=!raFromGame || raCoreOverride=="kit-global";
+         be->beginScreen(1);box("screen",false,0,0,640,480);
+         const bool dirty=raResetPending||!raEdits.empty()||!raRemoved.empty();
+         box("bubble",false,16,10,608,43);
+         const bool dsCore=raStandalone=="dscore";
+-        const std::string heading=pause?(ko?"PC-98 설정":"PC-98 Settings"):
++        const std::string heading=easyRpgPausePage()?(ko?"EasyRPG 설정":"EasyRPG Settings"):
++            pause?(ko?"PC-98 설정":"PC-98 Settings"):
+             dsCore?"DSCore":"Pocket Native";
+         textFitCentered(heading,false,21,30,31.5f,206,p.ink,false);
+         const std::string tabsHint=ko?"L/R · 탭 이동":"L/R · Switch tab";
+@@ -579,7 +600,7 @@
+         textFitCentered(dirty?scope+(ko?" · 변경됨":" · Edited"):scope,
+             false,15,413,31.5f,195,dirty?p.accent:p.muted,false,true);
+ 
+-        const auto visible=visibleSaTabs(raOptions,false,pause);
++        const auto visible=raVisibleSaTabs();
+         const float width=608.f/visible.size();
+         const char* koTabs[]={"화면","소리","조작","구동","시스템","고급","게임 패치","빠른 설정","키 설정","관리"};
+         for(int i=0;i<int(visible.size());++i) {
+@@ -629,7 +650,8 @@
+                         {248,136,138,137,159,137,138,136,248}
+                     };
+                     for(int yy=0;yy<9;++yy) for(int xx=0;xx<8;++xx)
+-                        if(glyph[i][yy]&(128>>xx)) be->fill(X(27+2*xx),X(y+7+2*yy),X(2),X(2),c);
++                        if(glyph[easyRpgPausePage()?(i==0?0:i==1?5:6):i][yy]&(128>>xx))
++                            be->fill(X(27+2*xx),X(y+7+2*yy),X(2),X(2),c);
+                     left=55;
+                 }
+                 textFitCentered(r.label,!cards,18,left,y+rowHeight*.5f,o?286:530,c,on);
+@@ -671,7 +693,7 @@
+         std::to_string(raModified)+" "+lang::tr("assigned");
+     textFit(status,true,16,400,lowerY(status,26),200,p.muted,false,true);
+     const bool sa=!raStandalone.empty();
+-    const auto visible=visibleSaTabs(raOptions,raStandalone=="3ds",kyuhachiPausePage());
++    const auto visible=raVisibleSaTabs();
+     const int tabs=sa?int(visible.size()):raCount;
+     const float width=sa?606.f/tabs:101.f;
+     if(direct) {
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -8458,7 +8458,7 @@
+ 	void Settings::finishRaSettings()
+ 	{
+ 		if (pgRunningDirect) {
+-			if(kyuhachiPausePage()) {kyuhachiAction=kyuhachiAfterSave;kyuhachiAfterSave=G_NONE;}
++			if(standalonePausePage()) {kyuhachiAction=kyuhachiAfterSave;kyuhachiAfterSave=G_NONE;}
+ 			close(); return;
+ 		}
+         if (homeDefaultsRa && !raFromGame) {
+--- a/ui/src/settings_gamepanel.cpp
++++ b/ui/src/settings_gamepanel.cpp
+@@ -427,7 +427,7 @@
+ 				if(getConfValue(data+"/settings.conf",std::string("ra_btn_")+b.first+"."+gSysId,"game")=="menu") gSwanMenuButtons.insert(b.second);
+ 		}
+ 		if (rpg::isSystem(gSysId) || gSysId=="ports" || gSysId=="psp" || gSysId=="dreamcast" || (gSysId=="duckstation" || gSysId=="saturn")) {
+-			raw.reset(); gRpgPage = gRpgConfirm = 0; gRpgDirty = false;
++			raw.reset(); gEasyRpgCompact = gRpgConfirm = 0; gRpgDirty = false;
+ 			gRpgMenu = gRpgPaused = gRpgTopMenu = false; gRpgRow = 0;
+ 			gRpgFHeld = false; gRpgHeld.clear();
+ 			gRpgPhase=gSysId=="mkxp"?"preflight":(gSysId=="psp" || gSysId=="dreamcast" || (gSysId=="duckstation" || gSysId=="saturn"))?"starting":"running"; gRpgRuntime.clear();
+@@ -676,6 +676,7 @@
+ 	{
+ 		clearPc98Touch();
+ 		gSwanNative=gSwanMenu=gSwanOptions=false;
++		gEasyRpgCompact=0;
+ 		kyuhachiAction=kyuhachiAfterSave=G_NONE; kyuhachiConfirm=0;
+ 		gLibretroFast = false;
+ 		gPortCover.reset();
+@@ -2047,6 +2048,18 @@
+ 		if (gRpgMenu) { rpgMenuKey(ev.key); return true; }
+ 		return false;
+ 	}
++	void Settings::rpgMenuToggle()
++	{
++		gRpgConfirm=0; gDown=-1;
++		if(gEasyRpgCompact) {
++			if(!runningGameSettingsOpen() &&
++			   openRunningGameSettings(gTitle,gRomPath,gProjectKey,gSysId,"",true)) {
++				gRpgMenu=false;
++				return;
++			}
++		}
++		gRpgMenu=!gRpgMenu;
++	}
+ 	void Settings::rpgMenuKey(Key key)
+ 	{
+ 		if (!gRpgMenu) return;
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -2046,6 +2046,62 @@
+ 			std::string key; cs>>key;
+ 			settings.rpgMenuKey(key=="up"?Key::UP:key=="down"?Key::DOWN:key=="left"?Key::LEFT:key=="right"?Key::RIGHT:key=="a"?Key::A:Key::B);
+ 		}
++        else if (op=="easyrpg-compact-menu-check")
++        {
++            const std::string rom="/data/roms/easyrpg/QA/RPG_RT.ldb";
++            const auto cycle=[&](bool trial,int screen=1) {
++                settings.gameClose(); settings.gameSystem("easyrpg");
++                settings.gameRom(rom); settings.gameProjectKey("easyrpg/QA/RPG_RT.ldb");
++                settings.gameOpen("테스트 RPG","EasyRPG",screen,true);
++                settings.easyRpgCompactTrial(trial);
++            };
++            const auto fTap=[&]() {
++                InputEvent e{}; e.key=Key::MENU; e.code=BTN_MODE;
++                Settings::GameAction a=Settings::G_NONE;
++                e.type=InputEvent::PRESS;settings.rpgKeyEvent(e,a);
++                e.type=InputEvent::RELEASE;settings.rpgKeyEvent(e,a);
++                return a==Settings::G_NONE;
++            };
++            for(const int screen : {1,0}) {
++                cycle(screen==0,screen);
++                if(!fTap() || !settings.rpgMenuActive() || settings.runningGameSettingsOpen()) return 2;
++                settings.rpgMenuKey(Key::B);
++            }
++            cycle(true);
++            settings.gameRender();
++            if(!save(1,o.headless+"easyrpg-dashboard.png")) return 2;
++            const size_t topPixels=size_t(be.width(0))*be.height();
++            std::fill_n(be.canvas(0),topPixels,uint32_t(0xff13579b));
++            const auto capture=[&](const char* file) {
++                settings.render();
++                return std::all_of(be.pixels(0),be.pixels(0)+topPixels,
++                    [](uint32_t p) {return p==0xff13579b;}) && save(1,o.headless+file);
++            };
++            if(!fTap() || !settings.runningGameSettingsOpen() || !settings.rpgPauseRequested() ||
++               settings.rpgMenuActive() || !capture("easyrpg-pause.png")) return 2;
++            settings.press(Key::R);
++            if(!capture("easyrpg-settings.png")) return 2;
++            const float s=be.height()/480.f;
++            settings.touch(35*s,78*s,true);settings.touch(35*s,78*s,false);
++            settings.press(Key::DOWN);settings.press(Key::A);
++            if(!settings.rpgPauseRequested() || !capture("easyrpg-confirm.png")) return 2;
++            settings.press(Key::B);
++            if(settings.easyRpgTakeAction()!=Settings::G_NONE || !settings.runningGameSettingsOpen()) return 2;
++            settings.press(Key::A);settings.press(Key::A);
++            if(settings.easyRpgTakeAction()!=Settings::G_RESET || settings.easyRpgTakeAction()!=Settings::G_NONE ||
++               settings.runningGameSettingsOpen() || settings.rpgPauseRequested()) return 2;
++            if(!fTap()) return 2;
++            settings.press(Key::UP);settings.press(Key::A);settings.press(Key::A);
++            if(settings.easyRpgTakeAction()!=Settings::G_QUIT || settings.runningGameSettingsOpen()) return 2;
++            if(!fTap()) return 2;
++            settings.press(Key::MENU);
++            if(settings.runningGameSettingsOpen() || settings.rpgPauseRequested()) return 2;
++            if(!fTap()) return 2;
++            settings.press(Key::B);
++            if(settings.runningGameSettingsOpen() || settings.rpgPauseRequested()) return 2;
++            settings.gameClose();
++            logf("PASS EasyRPG compact F menu: top pixels unchanged; lower tabs/touch; confirm/cancel; resume/quit/restart");
++        }
+         else if (op == "running-game-settings-check")
+         {
+             const std::string rom="/data/roms/mkxp/SharedGame/Game.exe";
+@@ -3987,7 +4043,7 @@
+ 	bool mouseOn = false;
+ 	bool keysOn = false;
+ 	int mkxpTextWrite = -1;
+-	auto gamePanel = [&](pid_t pid, int& status, bool& panelReaped, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy)
++	auto gamePanel = [&](pid_t pid, int& status, bool& panelReaped, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy, bool easyRpgCompact)
+ 	{
+ 		auto markMkxpQuit = [&]() {
+ 			if (gameSysId != "mkxp") return;
+@@ -3997,6 +4053,7 @@
+ 		};
+ 		const int panelScreen = 1 - gameScreen;
+ 		osdScreen = panelScreen;
++        kyuhachi::FTap easyRpgEditorF;
+ 		const bool pspDuoLease=paint && gameSysId=="psp" && disp.easyPspDuoLeased();
+ 		bool pspMenuFallback=false;
+ 		// The game can be switched to the lower panel with its companion disabled.
+@@ -4051,7 +4108,28 @@
+ 		if(nativeControl && paint) volume=std::make_unique<RpgVolume>();
+ 		bool topVolumeFailed=false;
+ 		double nextVolumeFrame=0;
++        Settings::GameAction easyRpgTerminal=Settings::G_NONE;
++        auto deferEasyRpgTerminal=[&](Settings::GameAction action) {
++            if(!easyRpgCompact || (action!=Settings::G_RESET && action!=Settings::G_QUIT)) return false;
++            if(easyRpgTerminal==Settings::G_NONE) easyRpgTerminal=action;
++            return true;
++        };
+ 		auto syncRpgPause=[&]() {
++            if(easyRpgCompact) {
++                deferEasyRpgTerminal(settingsView.easyRpgTakeAction());
++                if(easyRpgTerminal!=Settings::G_NONE) {
++                    const char* cmd=easyRpgTerminal==Settings::G_RESET?"RESET\n":"QUIT\n";
++                    if(swanSend(cmd)) {
++                        // RESET/QUIT both release a paused Player. No RESUME on top of a restarting PID.
++                        pauseApplied=false;
++                        easyRpgTerminal=Settings::G_NONE;
++                    }
++                    return;
++                }
++                const bool pause=settingsView.rpgPauseRequested();
++                if(pause!=pauseApplied && swanSend(pause?"PAUSE\n":"RESUME\n")) pauseApplied=pause;
++                return;
++            }
+             if(nativeKyuhachi) {
+                 const bool pause=settingsView.swanMenuActive() || settingsView.runningGameSettingsOpen() || settingsView.gameQuitPending();
+                 if(pause!=pauseApplied && swanSend(pause?"BANANA_PAUSE\n":"BANANA_RESUME\n")) pauseApplied=pause;
+@@ -4088,6 +4166,7 @@
+ 		auto handleNativeKey = [&](const InputEvent& ev) {
+ 			Settings::GameAction a;
+ 			if (!settingsView.rpgKeyEvent(ev,a)) return false;
++            if(deferEasyRpgTerminal(a)) { syncRpgPause(); return true; }
+ 			syncRpgPause();
+ 			if (a==Settings::G_QUIT) markMkxpQuit();
+ 			char stateCmd[32];
+@@ -4125,6 +4204,7 @@
+ 			settingsView.gameMkxpKeyboard(gameSysId=="mkxp" ? mkxpTextWrite : -1);
+ 			settingsView.gameMouse(mouseOn ? &vmouse : nullptr);
+ 			settingsView.gameOpen(title, sysName, panelScreen, !pspDuoLease && input.hasTouch(panelScreen));
++			settingsView.easyRpgCompactTrial(easyRpgCompact);
+ 			if(easyVmu) settingsView.easyVmu(vmuPath);
+ 			if (gameSysId=="pc98" && keysOn && mouseOn) settingsView.gameComputerPanel("pc98");
+ 			if (gameSysId=="dos" || gameSysId=="scummvm") {
+@@ -4134,7 +4214,7 @@
+                 settingsView.gameComputerPanel(view);
+             }
+ 			if(nativeKyuhachi) settingsView.rpgSetTopMenu(false);
+-			if (nativeControl) settingsView.rpgSetTopMenu((nativeRpg || nativeEasy) && paint && disp.rpgMenuAvailable());
++			if (nativeControl) settingsView.rpgSetTopMenu(!easyRpgCompact && (nativeRpg || nativeEasy) && paint && disp.rpgMenuAvailable());
+ 			if (nativePort || nativeEasy) { settingsView.portHotkeyOnly(!paint); if(paint) settingsView.portCover(cover); }
+ 			settingsView.gbaAttach(gbaHost.get());
+ 		}
+@@ -4489,6 +4569,10 @@
+ 							std::lock_guard<std::mutex> l(worker.uiLock);
+                             if(nativeKyuhachi && ev.key==Key::MENU) {kyuhachiF.down();return;}
+                             if(settingsView.runningGameSettingsOpen()) {
++                                if(easyRpgCompact) {
++                                    if(ev.key==Key::MENU) easyRpgEditorF.down();
++                                    else easyRpgEditorF.chord();
++                                }
+                                 // F remains reserved and cannot become a remappable game input.
+                                 if(ev.key!=Key::MENU && (!bfSettingsOpen || bfSettingsAcceptInput))
+                                     settingsView.press(ev.key);
+@@ -4528,6 +4612,15 @@
+ 							return;
+ 						}
+ 						if (ev.type == InputEvent::RELEASE) {
++                            if(easyRpgCompact && ev.key==Key::MENU && easyRpgEditorF.up()) {
++                                std::lock_guard<std::mutex> l(worker.uiLock);
++                                if(settingsView.runningGameSettingsOpen()) {
++                                    settingsView.press(Key::MENU);
++                                    syncRpgPause();
++                                    bottomIdle.activity(nowMs());want=true;
++                                }
++                                return;
++                            }
+                             if(nativeKyuhachi && ev.key==Key::MENU && kyuhachiF.up() && !settingsView.gameQuitPending()) {
+                                 std::lock_guard<std::mutex> l(worker.uiLock);
+                                 settingsView.kyuhachiMenuToggle(); syncRpgPause();
+@@ -4588,6 +4681,7 @@
+ 							std::lock_guard<std::mutex> l(worker.uiLock);
+ 							a = pc98Handled ? pc98Action : saTop ? settingsView.saTopTouch(ev.x,ev.y,ev.type==InputEvent::TOUCH_DOWN) :
+ 								settingsView.gameTouch(ev.x, ev.y, ev.type == InputEvent::TOUCH_DOWN);
++                            if(deferEasyRpgTerminal(a)) a=Settings::G_NONE;
+ 							syncRpgPause();
+ 						}
+ 						want = true;
+@@ -4860,6 +4954,16 @@
+ 			if(mkfifo(FIFO,0600)==0) cmdFd=::open(FIFO,O_RDWR|O_NONBLOCK|O_CLOEXEC);
+ 			if(cmdFd<0) logf("Port hotkey command pipe unavailable: %s",strerror(errno));
+ 		}
++        const bool easyRpgCompact = duoBoard && panel && gameScreen==0 && leaseFd>=0 && cmdFd>=0 &&
++            sd.id=="easyrpg" && run=="/usr/libexec/banana/run-rpg-duolite easyrpg %ROM%" &&
++            access("/run/banana/duo-easyrpg-kyuhachi-menu-trial",F_OK)==0 &&
++            [] {
++                std::string pilot, control;
++                return std::getline(std::ifstream("/usr/share/banana/duolite/easyrpg-kms-pilot"),pilot) &&
++                       pilot=="duolite-easyrpg-kms-pilot-v1" &&
++                       std::getline(std::ifstream("/usr/share/banana/duolite/easyrpg-compact-control"),control) &&
++                       control=="easyrpg-compact-control-v1";
++            }();
+ 		// the idle dim is armed for a RetroArch game in Mode A with its panel on the bottom (the game on the top): the
+ 		// only case where the bottom screen is Banana's own while a game runs. A game drawing on the bottom, or on
+ 		// both, is never dimmed. Tell bananad, which leaves the bottom to us for the game's length.
+@@ -5060,6 +5164,8 @@
+ 			sigset_t none;
+ 			sigemptyset(&none);
+ 			sigprocmask(SIG_SETMASK, &none, nullptr);
++            if(easyRpgCompact) setenv("BANANA_SA_DUO_MENU","1",1);
++            else unsetenv("BANANA_SA_DUO_MENU");
+ 			setenv("BANANA_ROM", rom.c_str(), 1);
+ 			if(!gameCore.empty()) setenv("BANANA_GAME_CORE",gameCore.c_str(),1);
+ 			else unsetenv("BANANA_GAME_CORE");
+@@ -5159,7 +5265,7 @@
+ 			}
+ 			if (panel || nativePort || nativeEasy)
+ 			{
+-				gamePanel(pid, status, panelReaped, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy);
++				gamePanel(pid, status, panelReaped, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy, easyRpgCompact);
+ 			}
+ 			else if (ndsPage)
+ 			{

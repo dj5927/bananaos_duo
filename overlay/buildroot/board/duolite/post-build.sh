@@ -28,6 +28,12 @@ rm -f "$T/usr/libexec/banana/run-slopetanium" "$T/usr/libexec/banana/slopetanium
 rmdir "$T/usr/share/slopetanium" "$T/usr/share/banana/apps/slopetanium" 2>/dev/null || :
 cp "$HERE/../../../tools/duolite/duolite-nearest.frag" "$T/usr/share/banana/duolite/"
 cp "$HERE/retroarch.cfg" "$T/usr/share/banana/duolite/retroarch.cfg"
+# BR2_CONFIG is exported by Buildroot; absent config deliberately stays off.
+if [ -n "${BR2_CONFIG:-}" ]; then
+    python3 "$HERE/../../../tools/duolite/stage-easyrpg.py" --target "$T" --config "$BR2_CONFIG"
+else
+    python3 "$HERE/../../../tools/duolite/stage-easyrpg.py" --target "$T"
+fi
 python3 "$HERE/../../../tools/duolite/merge-systems.py" \
     --common "$HERE/../../../system/rootfs/etc/banana/systems.conf" \
     --board "$HERE/systems-extra.conf" --target "$T"

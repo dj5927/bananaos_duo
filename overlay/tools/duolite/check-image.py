@@ -233,6 +233,26 @@ for asset in ['PPSSPP/compat.ini', 'PPSSPP/flash0/font/ltn0.pgf',
               'dolphin-emu/Sys/GC/font_western.bin']:
     assert cat('usr/share/banana/duolite/system/' + asset), asset
 listing = command('unsquashfs', '-l', squash)
+rpg_pilot = "usr/share/banana/duolite/easyrpg-kms-pilot"
+rpg_base = "usr/lib/banana/duolite-easyrpg"
+rpg_control = "usr/share/banana/duolite/easyrpg-compact-control"
+if rpg_pilot.encode() in listing:
+    assert cat(rpg_pilot) == b"duolite-easyrpg-kms-pilot-v1\n"
+    assert cat(rpg_control) == b"easyrpg-compact-control-v1\n"
+    engine = cat(f"{rpg_base}/easyrpg/easyrpg-player")
+    assert b"easyrpg-compact-control-v1\0" in engine and b"BANANA_SA_DUO_MENU\0" in engine
+    assert systems["easyrpg"]["run"].strip() == "/usr/libexec/banana/run-rpg-duolite easyrpg %ROM%"
+    for path in (f"{rpg_base}/easyrpg/easyrpg-player", f"{rpg_base}/common/lib/libSDL2-2.0.so.0"):
+        blob = cat(path)
+        assert blob[:6] == b"\x7fELF\x02\x01" and blob[16:20] == b"\x03\x00\xb7\x00", path
+    for name in ("PLAYER-COPYING", "LIBLCF-COPYING", "SDL2-LICENSE.txt"):
+        assert cat("usr/share/licenses/duolite-easyrpg/" + name), name
+    assert b"/proc/$$/fd/$fd" in cat("usr/libexec/banana/run-rpg-duolite")
+    assert b"/RPG_RT.ldb" not in listing and b"/RPG_RT.exe" not in listing, "test or proprietary game data"
+    print("Opt-in EasyRPG pilot route, ARM64 runtime and notices verified")
+else:
+    assert "easyrpg" not in systems and rpg_base.encode() not in listing
+    assert rpg_control.encode() not in listing
 for test_rom in [b'2048-port-3ds.3dsx', b'EBOOT.PBP', b'gravity-wave.cdi',
                  b'2048sanqui.sms', b'gridlee.zip', b'tv2024.dsk', b'tetwiis.dol']:
     assert test_rom not in listing, test_rom

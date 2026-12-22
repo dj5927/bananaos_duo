@@ -1,0 +1,52 @@
+--- a/src/platform/sdl/banana_sa_control.h
++++ b/src/platform/sdl/banana_sa_control.h
+@@ -29,15 +29,20 @@
+     execv(launcher,args);
+     return 125;
+ }
+-enum Command { None, TogglePause, Reset, Quit };
++enum Command { None, TogglePause, Pause, Resume, Reset, Quit };
+ class Channel {
+     int fd_ = -1;
+     char line_[32]{};
+     unsigned used_ = 0;
+     bool overflow_ = false;
++    bool explicit_pause_ = false;
+ public:
+     Channel() {
+         const char* path = std::getenv("BANANA_SA_CMD");
++        const char* trial = std::getenv("BANANA_SA_DUO_MENU");
++        const char* system = std::getenv("BANANA_SYSTEM");
++        explicit_pause_ = trial && !std::strcmp(trial,"1") &&
++                          system && !std::strcmp(system,"easyrpg");
+         if (!path || !*path) return;
+         fd_ = open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
+         struct stat st{};
+@@ -57,6 +62,8 @@
+                 Command c=None;
+                 if (!overflow_) {
+                     if (!std::strcmp(line_,"MENU_TOGGLE")) c=TogglePause;
++                    else if (explicit_pause_ && !std::strcmp(line_,"PAUSE")) c=Pause;
++                    else if (explicit_pause_ && !std::strcmp(line_,"RESUME")) c=Resume;
+                     else if (!std::strcmp(line_,"RESET")) c=Reset;
+                     else if (!std::strcmp(line_,"QUIT")) c=Quit;
+                 }
+--- a/src/platform/sdl/sdl2_ui.cpp
++++ b/src/platform/sdl/sdl2_ui.cpp
+@@ -542,9 +542,13 @@
+         const auto cmd=banana.next();
+         if (cmd==banana_sa::Quit) { if (paused) Player::Resume(); paused=false; Output::Debug("Banana SA: quit"); Player::exit_flag=true; return true; }
+         if (cmd==banana_sa::Reset) { if (paused) Player::Resume(); paused=false; Output::Debug("Banana SA: reset"); if (banana_sa::requestRestart()) Player::exit_flag=true; else Player::reset_flag=true; return true; }
+-        if (cmd==banana_sa::TogglePause) {
+-            paused=!paused;
+-            if (paused) { Player::Pause(); Output::Debug("Banana SA: paused"); } else { Player::Resume(); Output::Debug("Banana SA: resumed"); }
++        if (cmd==banana_sa::TogglePause || cmd==banana_sa::Pause || cmd==banana_sa::Resume) {
++            const bool next=cmd==banana_sa::TogglePause?!paused:cmd==banana_sa::Pause;
++            if (next!=paused) {
++                paused=next;
++                if (paused) { Player::Pause(); Output::Debug("Banana SA: paused"); }
++                else { Player::Resume(); Output::Debug("Banana SA: resumed"); }
++            }
+         }
+         if (paused) {
+             SDL_Event event;

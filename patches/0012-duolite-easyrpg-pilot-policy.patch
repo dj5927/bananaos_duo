@@ -1,0 +1,33 @@
+diff --git a/buildroot/Config.in b/buildroot/Config.in
+index 52bdbb58db219d0da9397f70135142bc54cb3b2c..7d2f5c6443834da64a74abe5dfae2cc5f21ea8f7 100644
+--- a/buildroot/Config.in
++++ b/buildroot/Config.in
+@@ -9,6 +9,7 @@ source "$BR2_EXTERNAL_BANANA_PATH/package/qcom-tqftpserv/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/qcom-rmtfs/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/mesa3d-adreno/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/peel-duo-display-test/Config.in"
++source "$BR2_EXTERNAL_BANANA_PATH/package/duo-easyrpg-player/Config.in"
+ 
+ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-native3ds/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/banana-ntfs-tools/Config.in"
+diff --git a/ui/src/settings.cpp b/ui/src/settings.cpp
+index 81bf7065b3c5f401432ff29ca98b6c05df529b9d..fb608cdccff842a8c571d18acc6fabd1bd7b0f8a 100644
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -25,6 +25,7 @@ static std::vector<std::string> ndsEngineChoices(bool names) {
+ #include "settings_storage.h"
+ #include <ctime>
+ #include "settings.h"
++#include "duolite_easyrpg_policy.h"
+ #include "dscore_defaults.h"
+ #include "zip.h"
+ #include "shelf_order.h"
+@@ -1069,6 +1070,8 @@ namespace banana
+ 				items.back().def=c.def;
+ 			}
+ 			for (const auto& id: {std::string("easyrpg"),std::string("mkxp")}) {
++				if (id == "mkxp" && board_() == "duolite") continue;
++				if (id == "easyrpg" && board_() == "duolite" && !duoEasyRpg::available("/")) continue;
+ 				const std::string label=id=="mkxp"?"MKXP":"EasyRPG",sec=emulatorDefaultsSection(label);
+ 				page(id,label);
+ 				add(sec.c_str(),"gamepad","Emulator","This RPG system runs as a standalone engine, not a RetroArch core.","",(id+".engine_info").c_str(), {label+" (SA)"},{""},Item::INFO);

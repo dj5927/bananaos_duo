@@ -1,0 +1,39 @@
+config BR2_PACKAGE_DUO_EASYRPG_PLAYER
+	bool "Experimental Duo Lite EasyRPG standalone (device test only)"
+	depends on BR2_BANANA_DUOLITE
+	depends on BR2_aarch64 && !BR2_STATIC_LIBS
+	depends on BR2_INSTALL_LIBSTDCPP && BR2_USE_WCHAR
+	depends on BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_7 && BR2_HOST_GCC_AT_LEAST_7
+	depends on BR2_TOOLCHAIN_HAS_SYNC_4
+	depends on BR2_PACKAGE_HAS_LIBEGL && BR2_PACKAGE_HAS_LIBGLES && BR2_PACKAGE_HAS_LIBGBM
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_ALSA_LIB_PCM
+	select BR2_PACKAGE_ALSA_LIB_SEQ
+	select BR2_PACKAGE_EXPAT
+	select BR2_PACKAGE_FLUIDSYNTH
+	select BR2_PACKAGE_FMT
+	select BR2_PACKAGE_FREETYPE
+	select BR2_PACKAGE_HARFBUZZ
+	select BR2_PACKAGE_ICU
+	select BR2_PACKAGE_INIH
+	select BR2_PACKAGE_LIBDRM
+	select BR2_PACKAGE_LIBPNG
+	select BR2_PACKAGE_LIBVORBIS
+	select BR2_PACKAGE_MPG123
+	select BR2_PACKAGE_PIXMAN
+	select BR2_PACKAGE_ZLIB
+	select BR2_PACKAGE_DUO_EASYRPG_LIBLCF
+	select BR2_PACKAGE_DUO_EASYRPG_SDL2
+	help
+	  Development-only route for a newly built ARMv8.0 EasyRPG Player.
+	  It uses private KMSDRM SDL and requires the menu's inherited DRM
+	  lease and control FIFO. Off by default. No RG DS binary reuse.
+	  Real Duo panel orientation, focus, touch, audio and return remain
+	  acceptance gates before enabling on normal firmware.
+
+config BR2_PACKAGE_DUO_EASYRPG_LIBLCF
+	bool
+
+config BR2_PACKAGE_DUO_EASYRPG_SDL2
+	bool

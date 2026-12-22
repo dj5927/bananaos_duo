@@ -1,0 +1,21 @@
+#!/bin/sh
+# SDK pilot only; never use a fallback RG DS runtime or claim the whole DRM card.
+set -eu
+if [ "$#" != 2 ] || [ "$1" != easyrpg ]; then exit 2; fi
+R=/usr/lib/banana/duolite-easyrpg
+[ "$(cat /etc/banana/board 2>/dev/null)" = duolite ] &&
+[ "$(cat /usr/share/banana/duolite/easyrpg-kms-pilot 2>/dev/null)" = duolite-easyrpg-kms-pilot-v1 ] &&
+[ -x "$R/easyrpg/easyrpg-player" ] &&
+[ -s "$R/common/lib/libSDL2-2.0.so.0" ] || {
+    echo "Duo EasyRPG pilot runtime is not installed" >&2
+    exit 3
+}
+fd=${BANANA_DRM_LEASE_FD:-}
+case "$fd" in ''|*[!0-9]*|0|1|2) echo "Duo EasyRPG requires an inherited DRM lease" >&2; exit 4 ;; esac
+[ -e "/proc/$$/fd/$fd" ] && [ -p "${BANANA_RA_CMD:-}" ] || {
+    echo "Duo EasyRPG requires the menu's display and control handoff" >&2
+    exit 4
+}
+export BANANA_RPG_RUNTIME="$R" SDL_VIDEODRIVER=kmsdrm
+export BANANA_TOP=DSI-1 BANANA_SA_LAUNCHER=/usr/libexec/banana/run-rpg-duolite
+exec /usr/libexec/banana/run-rpg "$@"

@@ -42,7 +42,21 @@ def registry(common, board, target=None):
         raise ValueError("unqualified runtime in board registry")
     # Keep the common order. Replace each explicit legacy route for the
     # integration image, preserving its ID and the user's card configuration.
-    active = {k: overrides.get(k, v) for k, v in sections.items() if k not in HOLD}
+    pilot = target is not None and (
+        target / "usr/share/banana/duolite/easyrpg-kms-pilot"
+    ).is_file()
+    held = HOLD - {"easyrpg"} if pilot else HOLD
+    active = {k: overrides.get(k, v) for k, v in sections.items() if k not in held}
+    if pilot:
+        if not (target / "usr/lib/banana/duolite-easyrpg/easyrpg/easyrpg-player").is_file():
+            raise ValueError("EasyRPG pilot has no packaged executable")
+        original = "run = /usr/libexec/banana/run-rpg easyrpg %ROM%"
+        if active["easyrpg"].count(original) != 1:
+            raise ValueError("Unexpected donor EasyRPG command")
+        active["easyrpg"] = [
+            "run = /usr/libexec/banana/run-rpg-duolite easyrpg %ROM%" if line == original else line
+            for line in active["easyrpg"]
+        ]
     active.update((k, v) for k, v in overrides.items() if k not in active)
     # Restore the exact donor FBNeo route without introducing a second Neo Geo/CPS shelf.
     if "fbneo" in active:
