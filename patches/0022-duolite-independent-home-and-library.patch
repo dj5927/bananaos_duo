@@ -1,0 +1,168 @@
+--- a/ui/src/duo-display-trace.h
++++ b/ui/src/duo-display-trace.h
+@@ -6,7 +6,7 @@
+ namespace banana
+ {
+ 	struct DuoDisplayTrace {
+-		enum class View : unsigned { off, pairedHome, pairedLibrary, independentHome };
++		enum class View : unsigned { off, pairedHome, pairedLibrary, independentHome, independentLibrary };
+ 		struct Sample {
+ 			unsigned gaps = 0, longGap = 0, maxUs = 0;
+ 			std::array<unsigned, 100> bins{};
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -693,6 +693,10 @@
+             !menuOwnsLeased && !originalReturnPending && rpgFd < 0 &&
+             !lightWaiting && p[0].rotation == 270 && p[0].crtc && p[1].crtc && p[0].crtc != p[1].crtc;
+     }
++    bool Display::verifiedDuoMenuProfile() const
++    {
++        return homeAvailable() && p[0].connName == "DSI-1" && p[1].connName == "DP-1" && p[1].rotation == 0;
++    }
+     bool Display::homeCanDraw() const
+     {
+         return homeAvailable() && !pending && (!homeActive ||
+@@ -838,6 +842,7 @@
+         duoTrace.complete(lane, uint64_t(sec) * 1000000 + usec,
+             [](DuoDisplayTrace::View view, unsigned lane, const DuoDisplayTrace::Sample& stats) {
+                 const char* kind = view == DuoDisplayTrace::View::independentHome ? "home-independent" :
++                    view == DuoDisplayTrace::View::independentLibrary ? "library-independent" :
+                     view == DuoDisplayTrace::View::pairedLibrary ? "library-paired" : "home-paired";
+                 displayLog("duo-flip source=drm-event view=%s panel=%s n=%u p50_ms_at_most=%u p95_ms_at_most=%u max_us=%u intervals_ge25ms=%u",
+                     kind, lane == 0 ? "top" : "bottom", stats.gaps, stats.percentile(50),
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -48,6 +48,10 @@
+ 		// the composed screens (rows of width() words) and what changed on each since the last present
+ 		bool present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial = false);
+         bool homeAvailable() const;
++        bool verifiedDuoMenuProfile() const;
++        unsigned independentPendingMask() const {
++            return homeActive ? (unsigned(homeFlip.pending(0)) | (unsigned(homeFlip.pending(1)) << 1)) : 0;
++        }
+         bool homeCanDraw() const;
+         bool homeHasWork() const;
+         bool presentHome(const uint32_t* const screens[2], const Damage dmg[2], bool partial);
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3583,7 +3583,9 @@
+ 	constexpr bool duoHomePartialCopy = false;
+ #endif
+ 	const char* homeFlipEnv = std::getenv("BANANA_DUO_HOME_INDEPENDENT_FLIP");
+-    const bool duoHomeIndependent = duoHomePartialCopy && homeFlipEnv && !strcmp(homeFlipEnv,"1");
++    // Device-owner escape hatch without changing persisted settings; the menu setting applies on the next frame.
++    const int duoIndependentOverride = homeFlipEnv && !strcmp(homeFlipEnv,"0") ? 0 :
++        homeFlipEnv && !strcmp(homeFlipEnv,"1") ? 1 : -1;
+     bool wasIndependentView = false, drawnHomeDamage = false;
+ 	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
+ 	int lastMinute = -1;
+@@ -4635,7 +4637,7 @@
+ 	auto runGameOnce = [&](int game,bool forcePortSingle, const char* pspTool = nullptr)
+ 	{
+         if (duoHomePartialCopy && disp.isOpen() &&
+-            ((duoHomeIndependent && !disp.leaveHome(true)) || !waitFlips(disp, -1))) {
++            (!disp.leaveHome(true) || !waitFlips(disp, -1))) {
+             logf("launch deferred: a previous Duo display flip is still queued");
+             std::lock_guard<std::mutex> l(worker.uiLock);
+             if (!pspTool) {
+@@ -5778,12 +5780,15 @@
+             std::lock_guard<std::mutex> l(worker.uiLock);
+             const bool settingsOpen=settingsView.isOpen();
+             const auto v=ui->view();
+-            independentView=duoHomeIndependent && bootMenuConfirmed && !shuttingDown &&
+-                !settingsOpen && v==rnds::UI::HOME && disp.homeAvailable();
++            const bool independentWanted = duoIndependentOverride >= 0 ? duoIndependentOverride == 1 :
++                settings["duo_independent_scanout"] != "off";
++            independentView=duoHomePartialCopy && independentWanted && bootMenuConfirmed && !shuttingDown &&
++                !settingsOpen && (v==rnds::UI::HOME || v==rnds::UI::LIBRARY) && disp.verifiedDuoMenuProfile();
+             if (duoLatencyTrace && bootMenuConfirmed && !shuttingDown && !settingsOpen) {
+                 if (v == rnds::UI::HOME) traceView = independentView ?
+                     DuoDisplayTrace::View::independentHome : DuoDisplayTrace::View::pairedHome;
+-                else if (v == rnds::UI::LIBRARY) traceView = DuoDisplayTrace::View::pairedLibrary;
++                else if (v == rnds::UI::LIBRARY) traceView = independentView ?
++                    DuoDisplayTrace::View::independentLibrary : DuoDisplayTrace::View::pairedLibrary;
+             }
+             want=dirty || (settingsOpen ? settingsView.animating() : (ui->animating() || ui->nextWake()==0));
+         }
+@@ -5989,7 +5994,11 @@
+ 			}
+ 			else if (disp.isOpen() && p.fd == disp.pollFd())
+ 			{
++				const unsigned priorLanes = disp.independentPendingMask();
+ 				disp.handleEvents();
++				// Only a real completion frees the previously busy lane. A duplicate/wrong event
++				// cannot dismiss idle throttling; the other pending panel need not finish first.
++				if (wasIndependentView && (priorLanes & ~disp.independentPendingMask())) quietUntil = 0;
+ 				if (!disp.flipPending()) fstat.flipped(nowMs());
+ 			}
+ 			else
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -666,6 +666,9 @@
+ 			if (board_() == "duolite")
+ 				add(TO, "picture", "Game display handoff", "Retain a verified game frame until the menu has redrawn both screens. Turn off for the old display reset.", menu, "duo_game_handoff",
+ 					{ "On", "Off" }, { "on", "off" });
++			if (board_() == "duolite")
++				add(TO, "picture", "Independent menu displays", "Let Home and game lists update each screen separately. Turn off to keep the old paired menu updates.", menu, "duo_independent_scanout",
++					{ "On", "Off" }, { "on", "off" });
+ #endif
+ 			add(TO, "picture", "Reset theme options", "The accent, its text, the game pictures and motion as they first were. Press A twice.",
+ 				"", "theme_reset", { "" }, { "" }, Item::ACTION);
+--- a/ui/src/settings_defaults.cpp
++++ b/ui/src/settings_defaults.cpp
+@@ -71,6 +71,7 @@
+ 			{ "motion", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "duo_home_copy", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "duo_game_handoff", "on", ENUM, ON_OFF, 0, 0 },
++			{ "duo_independent_scanout", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "ds_cart_art", "box", ENUM, DS_CART_ART, 0, 0 },
+ 			{ "homesync_games", "all", ENUM, ALL_CHOSEN, 0, 0 },
+ 			{ "sounds", "on", ENUM, SOUNDS, 0, 0 },
+--- a/ui/tests/duo-display-trace-test.cpp
++++ b/ui/tests/duo-display-trace-test.cpp
+@@ -10,7 +10,7 @@
+     auto report = [&](View v, unsigned lane, const DuoDisplayTrace::Sample& s) {
+         assert(lane < 2);
+         assert(s.gaps == 120);
+-        if (v == View::independentHome) {
++        if (v == View::independentHome || v == View::independentLibrary) {
+             assert(s.percentile(50) == (lane == 0 ? 17u : 34u));
+             assert(s.percentile(95) == (lane == 0 ? 17u : 34u));
+             assert(s.longGap == (lane == 0 ? 0u : 120u));
+@@ -47,6 +47,8 @@
+     assert(t.reports == 2);
+     t.reset();
+     assert(t.reports == 2 && t.enabled && !t.lanes[0].stamp && t.scope == View::off);
++    run(View::independentLibrary, 121, 15000000);
++    assert(t.reports==4 && t.lanes[0].last==View::independentLibrary);
+     for (unsigned i = 0; i < 20; ++i)
+         run(View::pairedLibrary, 121, 30000000 + i*5000000u, 33334, 33334);
+     assert(t.reports == 24);
+--- a/ui/tests/home-independent-kms-test.cpp
++++ b/ui/tests/home-independent-kms-test.cpp
+@@ -50,12 +50,24 @@
+             assert(x.map!=MAP_FAILED);
+         }
+     }
++    assert(!d.verifiedDuoMenuProfile()); // ambiguous outputs stay paired
++    d.p[0].connName="DSI-1"; d.p[1].connName="DP-1";
++    assert(d.verifiedDuoMenuProfile());
++    d.p[1].rotation=270;
++    assert(!d.verifiedDuoMenuProfile());
++    d.p[1].rotation=0;
+     uint32_t top[]={1,2,3,4},bot[]={11,12,13,14};
+     const uint32_t* screens[]={top,bot};
+     Damage all[]={{0,0,2,2},{0,0,2,2}},empty[2]={};
+     assert(d.homeCanDraw()&&d.presentHome(screens,all,true)&&queued.size()==2);
+     const Event oldTop=queued[0];
+-    emit(d,0); top[0]=17; bot[0]=55; bot[1]=99;
++    const unsigned both=d.independentPendingMask();
++    assert(both==3 && d.verifiedDuoMenuProfile());
++    events.push_back({12,oldTop.fb,oldTop.data}); d.handleEvents();
++    assert(d.independentPendingMask()==both); // misrouted event is not a release
++    emit(d,0);
++    assert(d.independentPendingMask()==2 && (both & ~d.independentPendingMask())==1);
++    top[0]=17; bot[0]=55; bot[1]=99;
+     assert(d.presentHome(screens,all,true)&&queued.size()==2);
+     // Older queued lower buffer is unmodified during a newer upper frame.
+     assert(((uint32_t*)d.p[1].buf[1].map)[0]==11);
