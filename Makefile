@@ -16,6 +16,7 @@ test: prepare
 	python3 tests/test-root-ownership.py
 	python3 tests/test-prepare.py
 	python3 tests/test-update.py
+	python3 -B tests/test-ota-refresh.py
 	python3 -B tests/test-pc98-evdev.py
 	python3 tests/test-emulator-settings.py
 	python3 tests/test-secure-ssh-and-summary.py
