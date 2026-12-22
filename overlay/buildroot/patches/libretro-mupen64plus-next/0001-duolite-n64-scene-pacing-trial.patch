@@ -1,0 +1,166 @@
+--- /dev/null
++++ b/GLideN64/src/n64_pace.h
+@@ -0,0 +1,62 @@
++/* Diagnostic trial only. Linux /run keeps measurement writes off the game SD. */
++#ifndef BANANA_N64_PACE_H
++#define BANANA_N64_PACE_H
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++
++static inline uint64_t n64_pace_clock(void)
++{
++   struct timespec t;
++   if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
++      return 0;
++   return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
++}
++
++static inline uint64_t n64_pace_start(void)
++{
++   static int enabled;
++   int opt = __atomic_load_n(&enabled, __ATOMIC_RELAXED);
++   if (opt == 0) {
++      const char *e = getenv("BANANA_N64_SCENE_TRACE");
++      opt = e && e[0] == '1' && !e[1] ? 1 : -1;
++      __atomic_store_n(&enabled, opt, __ATOMIC_RELAXED);
++   }
++   return opt == 1 ? n64_pace_clock() : 0;
++}
++
++static inline void n64_pace_end(uint64_t start, uint64_t threshold_us,
++      const char *event, long long detail)
++{
++   static unsigned total;
++   uint64_t end, elapsed;
++   char line[144];
++   struct stat st;
++   int fd, len;
++   if (!start)
++      return;
++   end = n64_pace_clock();
++   if (end < start)
++      return;
++   elapsed = end - start;
++   if (elapsed < threshold_us
++         || __atomic_load_n(&total, __ATOMIC_RELAXED) >= 384
++         || __atomic_fetch_add(&total, 1, __ATOMIC_RELAXED) >= 384)
++      return;
++   fd = open("/run/banana/n64-scene.log",
++         O_WRONLY | O_APPEND | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
++   if (fd < 0)
++      return;
++   if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
++      len = snprintf(line, sizeof(line), "%llu %s %llu %lld\n",
++            (unsigned long long)start, event, (unsigned long long)elapsed, detail);
++      if (len > 0 && (size_t)len < sizeof(line))
++         (void)write(fd, line, (size_t)len);
++   }
++   close(fd);
++}
++#endif
+--- a/GLideN64/src/Combiner.cpp
++++ b/GLideN64/src/Combiner.cpp
+@@ -5,6 +5,7 @@
+ #include <osal_files.h>
+ 
+ #include "Combiner.h"
++#include "n64_pace.h"
+ #include "DebugDump.h"
+ #include "gDP.h"
+ #include "Config.h"
+@@ -299,8 +300,10 @@
+ 	if (iter != m_combiners.end()) {
+ 		m_pCurrent = iter->second;
+ 	} else {
++		uint64_t t = n64_pace_start();
+ 		m_pCurrent = Combiner_Compile(key);
+ 		m_pCurrent->update(true);
++		n64_pace_end(t, 3000, "mupen.combiner_miss", 0);
+ 		m_combiners[m_pCurrent->getKey()] = m_pCurrent;
+ 	}
+ 	m_bChanged = true;
+--- a/GLideN64/src/FrameBuffer.cpp
++++ b/GLideN64/src/FrameBuffer.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <vector>
+ #include "FrameBuffer.h"
++#include "n64_pace.h"
+ #include "DepthBuffer.h"
+ #include "N64.h"
+ #include "RSP.h"
+@@ -1753,12 +1754,16 @@
+ 
+ void FrameBuffer_CopyToRDRAM(u32 _address, bool _sync)
+ {
++	uint64_t t = n64_pace_start();
+ 	ColorBufferToRDRAM::get().copyToRDRAM(_address, _sync);
++	n64_pace_end(t, 4000, "mupen.color_fb_copy", 0);
+ }
+ 
+ void FrameBuffer_CopyChunkToRDRAM(u32 _address)
+ {
++	uint64_t t = n64_pace_start();
+ 	ColorBufferToRDRAM::get().copyChunkToRDRAM(_address);
++	n64_pace_end(t, 4000, "mupen.color_fb_chunk", 0);
+ }
+ 
+ bool FrameBuffer_CopyDepthBuffer( u32 address )
+@@ -1767,13 +1772,18 @@
+ 	FrameBuffer * pCopyBuffer = fblist.getCopyBuffer();
+ 	if (pCopyBuffer != nullptr) {
+ 		// This code is mainly to emulate Zelda MM camera.
++		uint64_t t = n64_pace_start();
+ 		ColorBufferToRDRAM::get().copyToRDRAM(pCopyBuffer->m_startAddress, true);
++		n64_pace_end(t, 4000, "mupen.color_fb_depth_aux", 0);
+ 		pCopyBuffer->m_RdramCopy.resize(0); // To disable validity check by RDRAM content. CPU may change content of the buffer for some unknown reason.
+ 		fblist.setCopyBuffer(nullptr);
+ 		return true;
+ 	}
+ 
+-	if (DepthBufferToRDRAM::get().copyToRDRAM(address)) {
++	uint64_t t = n64_pace_start();
++	bool copied = DepthBufferToRDRAM::get().copyToRDRAM(address);
++	n64_pace_end(t, 4000, "mupen.depth_fb_copy", copied);
++	if (copied) {
+ 		fblist.depthBufferCopyRdram();
+ 		return true;
+ 	}
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.cpp
+@@ -3,6 +3,7 @@
+ #include <Log.h>
+ #include <Config.h>
+ #include "glsl_Utils.h"
++#include "../../../n64_pace.h"
+ #include "glsl_CombinerInputs.h"
+ #include "glsl_CombinerProgramImpl.h"
+ #include "glsl_CombinerProgramBuilderAccurate.h"
+@@ -495,9 +496,11 @@
+ 	GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+ 	const GLchar * strShaderData = strFragmentShader.data();
+ 	glShaderSource(fragmentShader, 1, &strShaderData, nullptr);
++	uint64_t t = n64_pace_start();
+ 	glCompileShader(fragmentShader);
+ 	if (!Utils::checkShaderCompileStatus(fragmentShader))
+ 		Utils::logErrorShader(GL_FRAGMENT_SHADER, strFragmentShader);
++	n64_pace_end(t, 3000, "mupen.glsl_compile_status", 0);
+ 
+ 	GLuint program = glCreateProgram();
+ 	Utils::locateAttributes(program, bIsRect, bUseTextures);
+@@ -510,8 +513,10 @@
+ 		if (IS_GL_FUNCTION_VALID(ProgramParameteri))
+ 			glProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+ 	}
++	t = n64_pace_start();
+ 	glLinkProgram(program);
+ 	assert(Utils::checkProgramLinkStatus(program));
++	n64_pace_end(t, 3000, "mupen.glsl_link", 0);
+ 	glDeleteShader(fragmentShader);
+ 
+ 	UniformGroups uniforms;

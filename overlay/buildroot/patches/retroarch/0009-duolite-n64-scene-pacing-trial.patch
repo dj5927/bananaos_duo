@@ -1,0 +1,203 @@
+--- /dev/null
++++ b/n64_pace.h
+@@ -0,0 +1,62 @@
++/* Diagnostic trial only. Linux /run keeps measurement writes off the game SD. */
++#ifndef BANANA_N64_PACE_H
++#define BANANA_N64_PACE_H
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <sys/stat.h>
++
++static inline uint64_t n64_pace_clock(void)
++{
++   struct timespec t;
++   if (clock_gettime(CLOCK_MONOTONIC, &t) != 0)
++      return 0;
++   return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
++}
++
++static inline uint64_t n64_pace_start(void)
++{
++   static int enabled;
++   int opt = __atomic_load_n(&enabled, __ATOMIC_RELAXED);
++   if (opt == 0) {
++      const char *e = getenv("BANANA_N64_SCENE_TRACE");
++      opt = e && e[0] == '1' && !e[1] ? 1 : -1;
++      __atomic_store_n(&enabled, opt, __ATOMIC_RELAXED);
++   }
++   return opt == 1 ? n64_pace_clock() : 0;
++}
++
++static inline void n64_pace_end(uint64_t start, uint64_t threshold_us,
++      const char *event, long long detail)
++{
++   static unsigned total;
++   uint64_t end, elapsed;
++   char line[144];
++   struct stat st;
++   int fd, len;
++   if (!start)
++      return;
++   end = n64_pace_clock();
++   if (end < start)
++      return;
++   elapsed = end - start;
++   if (elapsed < threshold_us
++         || __atomic_load_n(&total, __ATOMIC_RELAXED) >= 384
++         || __atomic_fetch_add(&total, 1, __ATOMIC_RELAXED) >= 384)
++      return;
++   fd = open("/run/banana/n64-scene.log",
++         O_WRONLY | O_APPEND | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
++   if (fd < 0)
++      return;
++   if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
++      len = snprintf(line, sizeof(line), "%llu %s %llu %lld\n",
++            (unsigned long long)start, event, (unsigned long long)elapsed, detail);
++      if (len > 0 && (size_t)len < sizeof(line))
++         (void)write(fd, line, (size_t)len);
++   }
++   close(fd);
++}
++#endif
+--- a/runloop.c
++++ b/runloop.c
+@@ -8031,6 +8031,8 @@
+    runloop_st->current_core.retro_reset();
+ }
+ 
++#include "n64_pace.h"
++
+ void core_run(void)
+ {
+    runloop_state_t *runloop_st = &runloop_state;
+@@ -8062,7 +8064,16 @@
+    else if (late_polling)
+       current_core->flags &= ~RETRO_CORE_FLAG_INPUT_POLLED;
+ 
+-   current_core->retro_run();
++   {
++      static uint64_t last;
++      uint64_t start = n64_pace_start();
++      if (start) {
++         n64_pace_end(last, 24000, "ra.frame_gap", 0);
++         last = start;
++      }
++      current_core->retro_run();
++      n64_pace_end(start, 24000, "ra.core_run", 0);
++   }
+ 
+ #ifdef HAVE_GAME_AI
+    {
+--- a/gfx/drivers_context/drm_ctx.c
++++ b/gfx/drivers_context/drm_ctx.c
+@@ -558,6 +558,8 @@
+    return false;
+ }
+ 
++#include "../../n64_pace.h"
++
+ static void gfx_ctx_drm_swap_buffers(void *data)
+ {
+    gfx_ctx_drm_data_t        *drm = (gfx_ctx_drm_data_t*)data;
+@@ -598,7 +600,11 @@
+    }
+ 
+ #ifdef HAVE_EGL
+-   egl_swap_buffers(&drm->egl);
++   {
++      uint64_t t = n64_pace_start();
++      egl_swap_buffers(&drm->egl);
++      n64_pace_end(t, 10000, "ra.egl_swap", 0);
++   }
+ #endif
+ 
+    /* I guess we have to wait for flip to have taken
+@@ -606,8 +612,13 @@
+     *
+     * If true, we are still waiting for a flip
+     * (nonblocking mode, so just drop the frame). */
+-   if (gfx_ctx_drm_wait_flip(drm, drm->interval))
+-      return;
++   {
++      uint64_t t = n64_pace_start();
++      bool pending = gfx_ctx_drm_wait_flip(drm, drm->interval);
++      n64_pace_end(t, 22000, "ra.flip_wait_previous", pending);
++      if (pending)
++         return;
++   }
+ 
+    drm->waiting_for_flip = gfx_ctx_drm_queue_flip(drm);
+ 
+@@ -624,7 +635,11 @@
+          && gbm_surface_has_free_buffers(drm->gbm_surface))
+       return;
+ 
+-   gfx_ctx_drm_wait_flip(drm, true);
++   {
++      uint64_t t = n64_pace_start();
++      gfx_ctx_drm_wait_flip(drm, true);
++      n64_pace_end(t, 22000, "ra.flip_wait_present", 0);
++   }
+ }
+ 
+ static void gfx_ctx_drm_get_video_size(void *data,
+--- a/audio/drivers/alsa.c
++++ b/audio/drivers/alsa.c
+@@ -368,6 +368,26 @@
+    return true;
+ }
+ 
++#include "../../n64_pace.h"
++
++static snd_pcm_sframes_t n64_pace_pcm_write(snd_pcm_t *pcm,
++      const void *buf, snd_pcm_uframes_t size)
++{
++   uint64_t t = n64_pace_start();
++   snd_pcm_sframes_t frames = snd_pcm_writei(pcm, buf, size);
++   n64_pace_end(t, frames < 0 && frames != -EAGAIN ? 0 : 8000,
++         "ra.alsa_write", frames);
++   return frames;
++}
++
++static int n64_pace_pcm_wait(snd_pcm_t *pcm)
++{
++   uint64_t t = n64_pace_start();
++   int result = snd_pcm_wait(pcm, -1);
++   n64_pace_end(t, result < 0 ? 0 : 8000, "ra.alsa_wait", result);
++   return result;
++}
++
+ static ssize_t alsa_write(void *data, const void *buf_, size_t len)
+ {
+    ssize_t _len = 0;
+@@ -385,7 +405,7 @@
+    {
+       while (size)
+       {
+-         snd_pcm_sframes_t frames = snd_pcm_writei(alsa->pcm, buf, size);
++         snd_pcm_sframes_t frames = n64_pace_pcm_write(alsa->pcm, buf, size);
+ 
+          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
+          {
+@@ -411,7 +431,7 @@
+       while (size)
+       {
+          snd_pcm_sframes_t frames;
+-         int rc = snd_pcm_wait(alsa->pcm, -1);
++         int rc = n64_pace_pcm_wait(alsa->pcm);
+ 
+          if (rc == -EPIPE || rc == -ESTRPIPE || rc == -EINTR)
+          {
+@@ -420,7 +440,7 @@
+             continue;
+          }
+ 
+-         frames = snd_pcm_writei(alsa->pcm, buf, size);
++         frames = n64_pace_pcm_write(alsa->pcm, buf, size);
+ 
+          if (frames == -EPIPE || frames == -EINTR || frames == -ESTRPIPE)
+          {

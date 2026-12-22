@@ -48,6 +48,40 @@ else
         rm -f /run/banana/resume-once
     fi
 fi
+# Diagnostic only. All other launches retain their existing Mesa settings.
+unset BANANA_N64_SCENE_TRACE
+case "$MENU:${BANANA_SYSTEM:-}:$CORE" in
+    0:n64:/usr/lib/libretro/mupen64plus_next_libretro.so)
+        flag=/run/banana/n64-scene-next
+        if [ -f "$flag" ] && [ ! -L "$flag" ]; then
+            IFS= read -r mode < "$flag" || mode=
+            rm -f "$flag" || mode=
+            cache=/data/home/.cache/banana-n64-pace-trial
+            if [ "$mode" = coldwarm ] &&
+               ! { [ ! -L "$cache" ] && mkdir -p "$cache" && [ -d "$cache" ] && [ -w "$cache" ]; }; then
+                # Never accidentally measure the regular cache as cold/warm.
+                mode=
+            fi
+            case "$mode" in
+                stock|coldwarm)
+                    log=/run/banana/n64-scene.log
+                    if [ ! -d "$log" ] && [ ! -L "$log" ] &&
+                       trace=$(umask 077; mktemp /run/banana/n64-scene.XXXXXX); then
+                        if mv -f "$trace" "$log"; then
+                            BANANA_N64_SCENE_TRACE=1
+                            MESA_SHADER_CACHE_SHOW_STATS=true
+                            export BANANA_N64_SCENE_TRACE MESA_SHADER_CACHE_SHOW_STATS
+                            if [ "$mode" = coldwarm ]; then
+                                export MESA_SHADER_CACHE_DIR="$cache"
+                            fi
+                        fi
+                        rm -f "$trace" || :
+                    fi
+                    ;;
+            esac
+        fi
+        ;;
+esac
 export BANANA_RA_APPEND_CONFIG=$CFG
 if [ "$MENU" = 1 ]; then
     set -- --menu
