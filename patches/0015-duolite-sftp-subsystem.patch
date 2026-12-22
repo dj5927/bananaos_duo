@@ -1,0 +1,70 @@
+--- a/buildroot/Config.in
++++ b/buildroot/Config.in
+@@ -7,6 +7,7 @@
+ source "$BR2_EXTERNAL_BANANA_PATH/package/qcom-qrtr/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/qcom-tqftpserv/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/qcom-rmtfs/Config.in"
++source "$BR2_EXTERNAL_BANANA_PATH/package/banana-sftp-server/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/mesa3d-adreno/Config.in"
+ source "$BR2_EXTERNAL_BANANA_PATH/package/peel-duo-display-test/Config.in"
+ 
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -4,6 +4,10 @@
+ #include <string>
+ #include <vector>
+ #include <unistd.h>
++static bool duoSftpAvailable() {
++	return banana::detectBoard() == "duolite" &&
++		::access("/usr/libexec/sftp-server", X_OK) == 0;
++}
+ static bool nanoDsInstalled() {
+   const char* p=std::getenv("BANANA_NANODS_BIN");
+   return ::access(p&&*p?p:"/usr/bin/banana-nanods",X_OK)==0;
+@@ -1186,7 +1190,9 @@
+ 				menu, "share_login", { "Name and password", "Guest" }, { "password", "guest" });
+ 			items.back().hints = { "The name and password below. Windows needs one.", "Anyone on the network. Only on a network you trust." };
+ 			add(FS, "phone", "Sharing name and password", "", "", "share_account", {}, {}, Item::PAGE);
+-			add(FS, "phone", "SSH", "A shell on the handheld from a computer, over Wi-Fi.", menu, "ssh", { "Off", "On" }, { "off", "on" });
++			const bool sftp = duoSftpAvailable();
++			add(FS, "phone", sftp ? "SSH / SFTP" : "SSH", sftp ? "A shell and secure file transfer over Wi-Fi." :
++				"A shell on the handheld from a computer, over Wi-Fi.", menu, "ssh", { "Off", "On" }, { "off", "on" });
+ 			items.back().hints = { "Off.", "On: set a password or install an SSH public key first." };
+             if (board_() == "duolite") {
+                 add(FS, "phone", "SSH password", "Set a password for root. SSH public keys still work.", "", "ssh_password", {}, {}, Item::PAGE);
+@@ -4144,10 +4150,14 @@
+ 		std::string help = cur.help;
+ 		if (cur.kind == Item::INFO && cur.key != "hk" && cur.key != "sd2_roms") help = about;	// (Hotkeys and game SD rows have their own)
+ 		if (cur.key == "wifi") help = "Wi-Fi: " + wifiInfo + ". Network, below, joins one; networks can also be written in banana/wifi.conf on a computer (see banana/README.txt).";
+-		if (cur.key == "ssh")
+-			help = "For working on Banana itself: ssh root@" + (ip.empty() ? std::string("<address>") : ip) +
+-				(board_() == "duolite" ? ", using the password set below or an authorized public key." : ", with the public keys in banana/ssh/authorized_keys on the card.") +
+-				" Files: scp -O (dropbear has no SFTP), or File sharing.";
++		if (cur.key == "ssh") {
++			if (duoSftpAvailable())
++				help = "In WinSCP or FileZilla choose SFTP, user root, port 22. Use your SSH key or the password set below. Enable only on a trusted network.";
++			else
++				help = "For working on Banana itself: ssh root@" + (ip.empty() ? std::string("<address>") : ip) +
++					(board_() == "duolite" ? ", using the password set below or an authorized public key." : ", with the public keys in banana/ssh/authorized_keys on the card.") +
++					" Files: scp -O (dropbear has no SFTP), or File sharing.";
++		}
+ 		if ((cur.key == "ssh_password" || cur.key == "ssh_key_only") && !message.empty()) help = message;
+ 		if (cur.key == "hs_server")
+ 		{
+@@ -9578,7 +9588,8 @@
+             std::fill(pw.begin(), pw.end(), '\0');
+             std::fill(sshNewPassword.begin(), sshNewPassword.end(), '\0');
+             pw.clear(); sshNewPassword.clear(); page = entryBack;
+-            message = ok ? "SSH password saved. Enable SSH above to connect." : "Couldn't change the SSH password.";
++            message = ok ? (duoSftpAvailable() ? "SSH password saved. Enable SSH / SFTP above to connect." :
++                "SSH password saved. Enable SSH above to connect.") : "Couldn't change the SSH password.";
+             return MOVED;
+         }
+         case ENTRY_HS_ADDR:
+--- a/ui/assets/lang/ko.tsv
++++ b/ui/assets/lang/ko.tsv
+@@ -4077,3 +4077,4 @@
+ 
+ settings		Home display optimization	홈 화면 출력 최적화
+ settings		Copy only changed areas in Home and game lists. Turn off if you see display glitches.	홈과 게임 목록에서 바뀐 영역만 화면으로 보냅니다. 화면 이상이 보이면 꺼 주세요.
++settings		In WinSCP or FileZilla choose SFTP, user root, port 22. Use your SSH key or the password set below. Enable only on a trusted network.	WinSCP 또는 FileZilla에서 SFTP, 사용자 root, 포트 22를 선택하세요. SSH 공개키 또는 아래에서 설정한 비밀번호를 사용하세요. 신뢰하는 네트워크에서만 켜세요.

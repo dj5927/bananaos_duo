@@ -316,3 +316,12 @@ evidence is under `work/steamlink-reference/`. Earlier roaming tests remain in
 Earlier private local evidence is under `work/duolite/gba-ds-diagnosis/`
 and `work/duolite/local40/`. Earlier verified image manifests and exFAT tests are
 under `work/duolite/local39/`. These are workspace paths, intentionally untracked.
+
+## SFTP subsystem source qualification
+
+The isolated Alpha 3 SFTP work restores the RG DS feature through Duo's
+existing opt-in Dropbear. It adds only the pinned standalone OpenSSH
+sftp-server and shows SSH / SFTP only when that executable exists.
+Exact AArch64 package/installation, conditional UI compilation and a local
+authenticated protocol fixture passed; no whole firmware, physical console
+or release claim. See [Duo Lite SFTP](duolite-sftp.md).
