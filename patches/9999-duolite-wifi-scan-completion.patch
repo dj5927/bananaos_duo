@@ -1,0 +1,128 @@
+--- a/system/rootfs/usr/libexec/banana/wifi
++++ b/system/rootfs/usr/libexec/banana/wifi
+@@ -86,6 +86,14 @@
+ scan)
+     cold=; running || { up || exit 1; cold=1; }
+     flock -u 9
++    if [ "$(cat /etc/banana/board 2>/dev/null)" = duolite ] &&
++       [ -r /usr/libexec/banana/duolite-wifi-event-scan ]; then
++        python3 -B /usr/libexec/banana/duolite-wifi-event-scan
++        case $? in
++        0) exit 0 ;;
++        3) $W scan_results; exit $? ;; # scan timed out; no extra scan
++        esac
++    fi
+     $W scan >/dev/null      # FAIL-BUSY while one is running: its results come all the same
+     sleep 3
+     # just started: its first scan is still running after 3 s, and would read as no networks around
+diff --git a/system/rootfs/usr/libexec/banana/duolite-wifi-event-scan b/system/rootfs/usr/libexec/banana/duolite-wifi-event-scan
+new file mode 100755
+--- /dev/null
++++ b/system/rootfs/usr/libexec/banana/duolite-wifi-event-scan
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""Read the current supplicant's newly completed manual scan, never change settings."""
++import socket
++import sys
++import tempfile
++import time
++
++SUCCESS, UNAVAILABLE, CACHE_ONLY = 0, 2, 3
++READY = b"CTRL-EVENT-SCAN-RESULTS"
++FAILED = b"CTRL-EVENT-SCAN-FAILED"
++
++
++def receive(sock, deadline):
++    remaining = deadline - time.monotonic()
++    if remaining <= 0:
++        raise TimeoutError
++    sock.settimeout(remaining)
++    data, _, flags, _ = sock.recvmsg(65536)
++    if flags & socket.MSG_TRUNC:
++        raise ValueError("Truncated control reply")
++    return data.rstrip(b"\r\n")
++
++
++def command(sock, payload, deadline):
++    sock.send(payload)
++    events = []
++    while True:
++        data = receive(sock, deadline)
++        if not data.startswith(b"<"):
++            return data, events
++        if len(events) < 32:
++            events.append(data.partition(b">")[2])
++
++
++def scan(peer, runtime, *, wait=9.0):
++    accepted = False
++    try:
++        with tempfile.TemporaryDirectory(prefix="scan.", dir=runtime) as owned:
++            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ctrl:
++                ctrl.bind(owned + "/ctrl")
++                ctrl.connect(peer)
++                reply, _ = command(ctrl, b"ATTACH", time.monotonic() + 1)
++                if reply != b"OK":
++                    return UNAVAILABLE, b""
++                try:
++                    # No touching roaming profiles, band, regulatory policy or saved
++                    # networks. On BUSY the same supplicant may be finishing a scan.
++                    edge = time.monotonic()
++                    accepted = True  # If reply is lost, do not issue a second scan.
++                    reply, pending = command(ctrl, b"SCAN", edge + 1)
++                    if reply not in (b"OK", b"FAIL-BUSY"):
++                        return UNAVAILABLE, b""
++                    ready = reply == b"FAIL-BUSY" and any(event.split()[:1] == [READY] for event in pending)
++                    while not ready:
++                        event = receive(ctrl, edge + wait)
++                        if event.startswith(b"<"):
++                            message = event.partition(b">")[2]
++                            if message.startswith(FAILED):
++                                return CACHE_ONLY, b""
++                            ready = message.split()[:1] == [READY]
++                    results, _ = command(ctrl, b"SCAN_RESULTS", time.monotonic() + 1)
++                    if not results.startswith(b"bssid / frequency / signal level / flags / ssid"):
++                        return CACHE_ONLY, b""
++                    return SUCCESS, results + b"\n"
++                finally:
++                    try:
++                        # Demarcate this client's subscription before closing.
++                        command(ctrl, b"DETACH", time.monotonic() + .2)
++                    except (OSError, ValueError):
++                        pass
++    except (OSError, ValueError):
++        return (CACHE_ONLY if accepted else UNAVAILABLE), b""
++
++
++if __name__ == "__main__":
++    status, data = scan("/run/wpa_supplicant/wlan0", "/run/banana")
++    if data:
++        sys.stdout.buffer.write(data)
++    sys.exit(status)
+diff --git a/system/rootfs/usr/libexec/banana/wifi-radio-snapshot b/system/rootfs/usr/libexec/banana/wifi-radio-snapshot
+new file mode 100755
+--- /dev/null
++++ b/system/rootfs/usr/libexec/banana/wifi-radio-snapshot
+@@ -0,0 +1,22 @@
++#!/bin/sh
++# Read only the local radio state and existing cache; no active scan or config write.
++# Shareable telemetry intentionally excludes SSIDs, BSSIDs, local IPs and saved settings.
++export LC_ALL=C
++printf 'wifi-interface=wlan0\n'
++timeout 2 iw dev wlan0 get power_save 2>/dev/null || :
++timeout 2 iw dev wlan0 link 2>/dev/null | awk '
++ /Not connected/ {print "link=not-connected"}
++ /^[[:blank:]]*(freq:|signal:|rx bitrate:|tx bitrate:)/ {sub(/^[[:blank:]]*/, ""); print}
++'
++timeout 2 iw dev wlan0 station dump 2>/dev/null | awk '
++ /^[[:blank:]]*(tx retries:|tx failed:|rx drop misc:|beacon loss:)/ {sub(/^[[:blank:]]*/, ""); print}
++'
++timeout 2 iw reg get 2>/dev/null | awk '/^country [A-Z0-9][A-Z0-9]:/ {print}'
++printf 'scan-cache (no new scan):\n'
++timeout 2 wpa_cli -p /run/wpa_supplicant -i wlan0 scan_results 2>/dev/null | awk -F '\t' '
++ NF >= 4 && $2 ~ /^[0-9]+$/ && $3 ~ /^-?[0-9]+$/ {
++     band=$2<3000?"2.4GHz":($2<5900?"5GHz":"other");
++     printf "AP%02d %s %dMHz %ddBm\n", ++n, band, $2, $3;
++ }
++ END {if(n==0) print "no cached AP rows"}
++'

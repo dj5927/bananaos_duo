@@ -163,6 +163,9 @@ assert b'ID_INPUT_JOYSTICK' in cat('etc/udev/rules.d/99-duolite-gamepad.rules')
 assert cat('usr/bin/retroarch') == cat('usr/libexec/banana/retroarch-duolite')
 assert cat('usr/libexec/banana/retroarch.real')[:4] == b'\x7fELF'
 assert cat('usr/share/banana/duolite/retroarch.cfg') == (source/'buildroot/board/duolite/retroarch.cfg').read_bytes()
+assert not any(line.lstrip().startswith(b'menu_driver =')
+               for line in cat('usr/share/banana/duolite/retroarch.cfg').splitlines())
+assert cat('usr/share/retroarch/assets/ozone/bold.ttf')[:4] == b'\x00\x01\x00\x00'
 for lib in ['libSDL2_image-2.0.so.0','libSDL2_ttf-2.0.so.0','libSDL2_mixer-2.0.so.0']:
     assert cat('usr/lib/' + lib)[:4] == b'\x7fELF', lib
 assert cat('usr/lib/libpng16.so.16')[:4] == b'\x7fELF'

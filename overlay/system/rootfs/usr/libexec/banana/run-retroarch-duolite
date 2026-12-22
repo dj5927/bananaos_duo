@@ -22,7 +22,11 @@ fi
 exec 3<>"$FIFO"
 if [ -n "${BANANA_RA_OUT:-}" ] && [ -p "$BANANA_RA_OUT" ]; then exec 4>"$BANANA_RA_OUT"; else exec 4>&1; fi
 printf 'stdin_cmd_enable = "true"\n' > "$CFG"
-if [ "$MENU" = 0 ]; then
+if [ "$MENU" = 1 ]; then
+    # Saving is only enabled in standalone RetroArch, so a user changing
+    # Settings > Drivers > Menu can persist it. Game overlays stay read-only.
+    printf 'config_save_on_exit = "true"\n' >> "$CFG"
+else
     PROFILE="/usr/share/banana/duolite/cores/${CORE##*/}.cfg"
     [ ! -f "$PROFILE" ] || cat "$PROFILE" >> "$CFG"
     . /usr/libexec/banana/retroarch-controls-duolite
@@ -32,6 +36,12 @@ if [ "$MENU" = 0 ]; then
     if [ -r /usr/libexec/banana/retroarch-hotkeys-duolite-trial ]; then
         . /usr/libexec/banana/retroarch-hotkeys-duolite-trial
         duolite_ra_hotkeys_trial "$CORE" "${BANANA_SYSTEM:-}" >> "$CFG" || :
+    fi
+    # Banana UI's lower keyboard and mouse are evdev/uinput devices.
+    # Native KMS/GLES has no SDL keyboard window to forward their events.
+    # Override only leased PC-98 sessions; the SDL Retroid pad mapping stays.
+    if [ "$LEASED" = 1 ] && [ "${BANANA_SYSTEM:-}" = pc98 ]; then
+        printf 'input_driver = "udev"\ninput_joypad_driver = "sdl2"\n' >> "$CFG"
     fi
     if [ -f /run/banana/resume-once ] && [ "$(cat /run/banana/resume-once)" = "${BANANA_ROM:-$ROM}" ]; then
         printf 'savestate_auto_load = "true"\nstate_slot = "-1"\n' >> "$CFG"

@@ -97,7 +97,7 @@ duolite_ra_hotkeys_trial() (
     duo_ra_trial_has_stock_pad "$root" || reason "unconfirmed or additional joystick"
     # Bind to known binaries and profiles, not a release-name string alone.
     # An unsupported revision must be separately qualified in source.
-    duo_ra_trial_hash deb248c5f10598390538864eb2f206305bf2818a8ed45cb3ec3418b6c6f79e89 "$root/usr/share/banana/duolite/retroarch.cfg" &&
+    duo_ra_trial_hash caca5eba47f001dcb26ca239db34b83249c0aa10c232604229c38c9b53d54858 "$root/usr/share/banana/duolite/retroarch.cfg" &&
     duo_ra_trial_hash 79976f63cc19d1c5400bbef926812c7198a1d583e2624af09025e60e5cc4cb59 "$root/usr/share/banana/portmaster/gamecontrollerdb-duolite.txt" &&
     duo_ra_trial_hash fb938c9b58138c6716a98ff88248709d74d197c992a598db6fbaf70311b693b6 "$root/usr/share/libretro/autoconfig/sdl2/retroid-duolite.cfg" &&
     duo_ra_trial_hash 13143efc7623669a7f3e81981f90c69f2e77986359b43bbc51b07253e1497393 "$root/usr/libexec/banana/retroarch.real" &&

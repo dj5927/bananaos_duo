@@ -16,11 +16,13 @@ test: prepare
 	python3 tests/test-root-ownership.py
 	python3 tests/test-prepare.py
 	python3 tests/test-update.py
+	python3 -B tests/test-pc98-evdev.py
 	python3 tests/test-emulator-settings.py
 	python3 tests/test-secure-ssh-and-summary.py
 	python3 tests/test-portmaster.py
 	python3 tests/test-touch.py
 	python3 tests/test-duolite-wifi-power-save.py
+	python3 -B build/source/tools/duolite/test-wifi-event.py
 	python3 tests/test-peel-duo-display.py
 	python3 build/source/tools/duolite/test-systems-registry.py
 	python3 -B build/source/tools/duolite/test-runtime-launchers.py

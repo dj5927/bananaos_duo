@@ -55,12 +55,17 @@ exit "${FIXTURE_EXIT:-0}"
             BANANA_DRM_LEASE_FD='99', BANANA_RA_CMD='/invalid-fixture-fifo',
             BANANA_RA_APPEND_CONFIG='/old-user-session-path')
     assert output.read_text().splitlines()[-1:] == ['--menu'], output.read_text()
-    assert append.read_text() == 'stdin_cmd_enable = "true"\n'
+    assert append.read_text() == ('stdin_cmd_enable = "true"\n'
+                                'config_save_on_exit = "true"\n')
     assert resume.is_file(), 'The separate menu must not consume an existing resume file'
     assert not (root/'run/banana/ra-buttons').exists()
     tests += 1
     execute(run_core, 'pcsx_rearmed', rom, BANANA_SYSTEM='psx', BANANA_ROM=rom)
     assert output.read_text().splitlines()[-3:] == ['-L', ring+'/usr/lib/libretro/pcsx_rearmed_libretro.so', rom]
+    assert 'config_save_on_exit' not in append.read_text()
+    board_profile = (repo/'buildroot/board/duolite/retroarch.cfg').read_text()
+    assert not re.search(r'^\s*menu_driver\s*=', board_profile, re.M)
+    assert 'config_save_on_exit = "false"' in board_profile
     assert 'savestate_auto_load = "true"' in append.read_text() and not resume.exists()
     assert not (root/'run/banana/retroarch.cmd').exists()
     assert not (root/'run/banana/retroarch-native.cfg').exists()
