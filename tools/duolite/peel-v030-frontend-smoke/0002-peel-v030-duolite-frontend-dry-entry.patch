@@ -1,0 +1,54 @@
+diff --git a/standalone/front/peel.c b/standalone/front/peel.c
+index d04523a..8be419a 100644
+--- a/standalone/front/peel.c
++++ b/standalone/front/peel.c
+@@ -2389,7 +2389,49 @@ static int quick_save(slot_io peel_state_v1_p) {
+     return rc;
+ }
+ 
++#ifdef PEEL_DUOLITE_DRY_START_QA
++/* Real 0.3.0 translation unit, a generated pattern and frontend callbacks.
++ * This diagnostic is unreachable in the normal build, and no argument in
++ * the diagnostic build can enter the ordinary game/DRM startup. */
++static int duo_dry_start(int argc,char **argv) {
++    if(argc!=2 || strcmp(argv[1],"--duolite-no-rom-smoke")) return 78;
++    FW=400; FH=480;
++    scr[1].mode.hdisplay=1280; scr[1].mode.vdisplay=960;
++    t_minx=t_miny=0; t_maxx=1279; t_maxy=959; t_x=t_y=0;
++    t_down=1; duo_lower_touch_armed=1;
++    double fx,fy;
++    if(!touch_frame(&fx,&fy) || fx!=40 || fy!=240 ||
++       !input_state(0,RETRO_DEVICE_POINTER,0,RETRO_DEVICE_ID_POINTER_PRESSED)) return 79;
++    t_x=t_maxx; t_y=t_maxy;
++    if(!touch_frame(&fx,&fy) || fx!=359 || fy!=479) return 79;
++    mapped.buttons=1u<<RETRO_DEVICE_ID_JOYPAD_A;
++    if(!input_state(0,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_A) ||
++       input_state(1,RETRO_DEVICE_JOYPAD,0,RETRO_DEVICE_ID_JOYPAD_A)) return 79;
++    uint32_t *image=calloc((size_t)FW*FH,sizeof *image);
++    if(!image) return 79;
++    const uint32_t colors[2][4]={{0xff0000,0x0000ff,0x00ff00,0xffff00},
++        {0xff00ff,0x00ffff,0xff00ff,0x00ffff}};
++    int ok=1;
++    for(int p=0;p<2;p++) {
++        int x,y,w,h; screen_rect(p,&x,&y,&w,&h);
++        if(x!=(p?40:0) || y!=(p?240:0) || w!=(p?320:400) || h!=240) {ok=0;break;}
++        for(int row=0;row<h;row++) for(int col=0;col<w;col++)
++            image[(y+row)*FW+x+col]=colors[p][(row>=h/2)*2+(col>=w/2)];
++        ok &= image[y*FW+x]==colors[p][0] && image[y*FW+x+w-1]==colors[p][1] &&
++              image[(y+h-1)*FW+x]==colors[p][2] && image[(y+h-1)*FW+x+w-1]==colors[p][3];
++    }
++    free(image);
++    t_down=0;
++    ok &= !input_state(0,RETRO_DEVICE_POINTER,0,RETRO_DEVICE_ID_POINTER_PRESSED);
++    if(!ok) return 79;
++    puts("PEEL030_FRONTEND_DRY_START_OK official_main=1 rects=2 generated_corners=8 pad=ok lower_touch_release=ok drm=no core=no rom=no");
++    return 0;
++}
++#endif
+ int main(int argc, char **argv) {
++#ifdef PEEL_DUOLITE_DRY_START_QA
++    return duo_dry_start(argc,argv);
++#endif
+     t_start = now();
+     const char *lp = getenv("PEEL_LOG");
+     logf_ = lp ? fopen(lp, "w") : NULL; if (!logf_) logf_ = stderr;
