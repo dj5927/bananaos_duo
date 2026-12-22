@@ -1,0 +1,96 @@
+diff --git a/source/CMakeLists.txt b/source/CMakeLists.txt
+index 0a80179..379c865 100644
+--- a/source/CMakeLists.txt
++++ b/source/CMakeLists.txt
+@@ -92,6 +92,7 @@ option(USE_VULKAN "Build with Vulkan support" ON)
+ option(USE_DX9 "Build with Direct3D 9 support" ON)
+ option(USE_DX11 "Build with Direct3D 11 support" ON)
+ option(LIBRETRO "Build libretro core" OFF)
++
+ option(USE_OPENGL "Use OpenGL API" ON)
+ option(USE_VIDEOCORE "RPI: use the legacy Broadcom GLES libraries" OFF)
+ option(USE_ALSA "Build with ALSA support" ON)
+@@ -105,6 +106,17 @@ option(ENABLE_DC_PROFILER "Build with support for target machine (SH4) profiler"
+ option(ENABLE_FC_PROFILER "Build with support for host app (Flycast) profiler" OFF)
+ option(USE_DISCORD "Use Discord Presence API" OFF)
+ option(USE_LIBCDIO "Use libcdio for CDROM access" OFF)
++option(EASYCAST_DUOLITE_PACKAGE_QA "Compile standalone package-probe entry, not gameplay" OFF)
++if(EASYCAST_DUOLITE_PACKAGE_QA)
++    if(LIBRETRO OR NOT CMAKE_CROSSCOMPILING OR NOT "arm64" IN_LIST ARCHITECTURE
++       OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
++        message(FATAL_ERROR "Duo EasyCast package QA requires standalone AArch64 Linux cross build")
++    endif()
++    if(NOT USE_HOST_SDL OR NOT USE_VULKAN OR USE_OPENGL OR NOT USE_ALSA)
++        message(FATAL_ERROR "Duo EasyCast QA needs staged SDL2, ALSA and Vulkan-only")
++    endif()
++    add_compile_definitions(EASYCAST_DUOLITE_PACKAGE_QA)
++endif()
+ 
+ if(IOS AND NOT LIBRETRO)
+ 	set(USE_VULKAN OFF CACHE BOOL "Force vulkan off" FORCE)
+@@ -480,6 +492,9 @@ if(NOT LIBRETRO)
+ 
+ 	if(USE_ALSA)
+ 		find_package(ALSA)
++		if(EASYCAST_DUOLITE_PACKAGE_QA AND NOT ALSA_FOUND)
++			message(FATAL_ERROR "Duo EasyCast QA needs staged target ALSA")
++		endif()
+ 		if(ALSA_FOUND AND NOT ANDROID)
+ 			target_compile_definitions(${PROJECT_NAME} PRIVATE USE_ALSA)
+ 			target_include_directories(${PROJECT_NAME} PRIVATE ${ALSA_INCLUDE_DIRS})
+@@ -526,7 +541,11 @@ if(NOT LIBRETRO)
+ 		endif()
+ 
+ 		if(USE_HOST_SDL)
+-			find_package(SDL2 2.0.18)
++	        if(EASYCAST_DUOLITE_PACKAGE_QA)
++            find_package(SDL2 2.0.18 REQUIRED)
++        else()
++            find_package(SDL2 2.0.18)
++        endif()
+ 		endif()
+ 		if(NOT SDL2_FOUND)
+ 			set(SDL_TEST_ENABLED_BY_DEFAULT OFF)
+diff --git a/source/core/linux-dist/main.cpp b/source/core/linux-dist/main.cpp
+index 89c94bc..b87c815 100644
+--- a/source/core/linux-dist/main.cpp
++++ b/source/core/linux-dist/main.cpp
+@@ -232,8 +232,15 @@ static bool dumpCallback(const google_breakpad::MinidumpDescriptor& descriptor,
+ #endif
+ 
+ #include "ui/duo.h"
++#ifdef EASYCAST_DUOLITE_PACKAGE_QA
++#include "duolite_package_qa.h"
++#endif
+ int main(int argc, char* argv[])
+ {
++#ifdef EASYCAST_DUOLITE_PACKAGE_QA
++    // No fallback, ROM, profile, input, Vulkan, SDL or DRM startup in package QA.
++    return easycast_duo_package_qa::entry(argc, argv);
++#endif
+ 	selfPath = argv[0];
+ #if defined(USE_BREAKPAD)
+ 	google_breakpad::MinidumpDescriptor descriptor("/tmp");
+diff --git a/source/core/linux-dist/duolite_package_qa.h b/source/core/linux-dist/duolite_package_qa.h
+new file mode 100644
+index 0000000..522e551
+--- /dev/null
++++ b/source/core/linux-dist/duolite_package_qa.h
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <cstdio>
++#include <cstring>
++#if defined(EASYCAST_DUOLITE_PACKAGE_QA) && defined(EASYCAST_DIRECT_DRM)
++#error "Duo package QA must not include the RG DS direct DRM renderer"
++#endif
++namespace easycast_duo_package_qa {
++inline int entry(int argc, char* argv[]) {
++    if (argc == 2 && !std::strcmp(argv[1],"--duo-package-probe")) {
++        std::puts("EASYCAST_DUO_PACKAGE 0.3.3 standalone=1 sdl2=1 presenter=absent game=denied");
++        return 0;
++    }
++    std::fputs("EASYCAST_DUO_DENY upper Adreno presenter is not attached\n", stderr);
++    return 78;
++}
++}
