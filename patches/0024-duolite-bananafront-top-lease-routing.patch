@@ -66,8 +66,6 @@
 +        # The probe has not started a game. A real frontend exit is never
 +        # retried with a second emulator.
 +        echo "BananaFront (Duo test): $reason; using RetroArch before game start" >&2
-+    elif [ "$selected" = bananafront ]; then
-+        echo 'BananaFront: legacy selection is not a Duo opt-in; choose BananaFront (Duo test)' >&2
      fi
      exec /usr/libexec/banana/run-retroarch-duolite "$CORE" "$ROM"
  fi
