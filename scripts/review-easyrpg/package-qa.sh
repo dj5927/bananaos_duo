@@ -23,7 +23,7 @@ python3 -B "$src/tools/duolite/test-easyrpg-pilot.py"
 docker build -t banana-duolite-builder:bookworm -f "$src/tools/duolite/Dockerfile" "$src"
 docker build -t banana-duolite-native-builder:bookworm -f "$src/tools/duolite/Dockerfile.native" "$src"
 docker run --rm --user "$(id -u):$(id -g)" -e CCACHE_MAXSIZE=2G \
-  -v "$src:/source:ro" -v "$PWD/build/work:/work" banana-duolite-native-builder:bookworm \
+  -v "$src:/source:ro" -v "$PWD/scripts/review-easyrpg/patches:/easyrpg-qa-patches:ro" -v "$PWD/build/work:/work" banana-duolite-native-builder:bookworm \
   sh -euc '
     export HOME=/tmp; o=/work/easyrpg-qa/arm
     mkdir "$o"
@@ -32,10 +32,25 @@ docker run --rm --user "$(id -u):$(id -g)" -e CCACHE_MAXSIZE=2G \
     grep -Fx "# BR2_PACKAGE_DUO_EASYRPG_PLAYER is not set" "$o/.config"
     sed -i "/^# BR2_PACKAGE_DUO_EASYRPG_PLAYER is not set$/d" "$o/.config"
     echo BR2_PACKAGE_DUO_EASYRPG_PLAYER=y >> "$o/.config"
+    sed -i "/^BR2_GLOBAL_PATCH_DIR=/ s@\"\$@ /easyrpg-qa-patches\"@" "$o/.config"
     make -C "$o" olddefconfig
+    grep -F "/easyrpg-qa-patches" "$o/.config"
     grep -Fx "BR2_PACKAGE_DUO_EASYRPG_PLAYER=y" "$o/.config"
     # Qt6 architecture/GL capability helpers may be true when no Qt package is selected.
     if grep -E "^BR2_PACKAGE_(QT6[A-Z0-9]*|[A-Z0-9_]*(MKXP|DUCKSTATION)[A-Z0-9_]*)=[ym]$" "$o/.config"; then exit 81; fi
+    # Reproduce and verify the specific formerly failing ARM package first.
+    make -C "$o" BR2_DL_DIR=/work/native-dl BR2_CCACHE_DIR=/work/native-ccache BR2_JLEVEL=4 fluidsynth
+    f="$o/build/fluidsynth-2.4.7"
+    grep -F "PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE" "$f/src/CMakeLists.txt"
+    cp "$f/src/CMakeFiles/libfluidsynth-OBJ.dir/flags.make" /work/easyrpg-qa/evidence/fluidsynth-flags.make
+    c="$o/host/bin/aarch64-buildroot-linux-gnu-g++"
+    root=$("$c" -print-sysroot)
+    test -f "$root/usr/include/stdlib.h"
+    if grep -F -- "-isystem $root/usr/include " /work/easyrpg-qa/evidence/fluidsynth-flags.make; then exit 83; fi
+    test -s "$f/src/CMakeFiles/libfluidsynth-OBJ.dir/rvoice/fluid_iir_filter_impl.cpp.o"
+    readelf -h "$f/src/CMakeFiles/libfluidsynth-OBJ.dir/rvoice/fluid_iir_filter_impl.cpp.o" | grep -E "Machine:[[:space:]]+AArch64"
+    sha256sum "$f/src/CMakeFiles/libfluidsynth-OBJ.dir/rvoice/fluid_iir_filter_impl.cpp.o" \
+      /easyrpg-qa-patches/fluidsynth/2.4.7/0001-object-keep-cross-stdlib-search-order.patch > /work/easyrpg-qa/evidence/fluidsynth.sha256
     # No all, target-finalize, filesystem image, package.py, publish or native-output reuse.
     make -C "$o" BR2_DL_DIR=/work/native-dl BR2_CCACHE_DIR=/work/native-ccache BR2_JLEVEL=4 \
         duo-easyrpg-player duo-easyrpg-player-all-legal-info
@@ -54,6 +69,7 @@ import json, pathlib, sys
 d=pathlib.Path(sys.argv[1]); p=d/'inventory.json'; r=json.loads(p.read_text())
 e=(d/'replay.log').read_text().splitlines()
 assert e==['PASS 2000 disabled legacy and quit','PASS 2000 armed pause/resume and quit','PASS 2003 armed pause/resume and quit','PASS exact wrapper reset and quit']
+r['fluidsynthTargetProof']=(d/'evidence/fluidsynth.sha256').read_text().splitlines()
 r['qemu']=e; r['actualHardware']=False; r['factoryImageBuilt']=False; r['publication']=False
 (d/'receipt.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')
 PY

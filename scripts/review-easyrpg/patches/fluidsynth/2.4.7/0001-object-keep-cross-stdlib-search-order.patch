@@ -1,0 +1,23 @@
+From: Duo Lite QA
+Subject: [PATCH] Keep GCC cross-sysroot standard includes after C++ headers
+
+On packaged CMake 3.25, an ALSA imported include may explicitly mark
+the whole target usr/include as SYSTEM. GCC then promotes it ahead of
+libstdc++ and #include_next in cstdlib can no longer find stdlib.h.
+Do not mark this target's imported dependency includes system-wide.
+Preserve linking and all requested FluidSynth features.
+
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -259,6 +259,11 @@
+     ${VersionFilesOutputVariable}
+ )
+ 
++# Keep implicit cross-sysroot include order when an imported dependency
++# (for example ALSA) declares the whole target usr/include directory.
++# Otherwise GCC cstdlib cannot #include_next the target C stdlib.h.
++set_property(TARGET libfluidsynth-OBJ PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE)
++
+ target_include_directories ( libfluidsynth-OBJ PRIVATE
+     ${FluidSynth_BINARY_DIR}
+     ${FluidSynth_BINARY_DIR}/include

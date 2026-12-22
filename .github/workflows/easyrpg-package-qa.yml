@@ -36,8 +36,10 @@ jobs:
             build/work/native-dl/*/*.tar.*
             build/work/native-dl/*/*.zip
             build/work/native-ccache
-          key: duolite-${{ runner.os }}-easyrpg-package-ed73856b
-          restore-keys: duolite-${{ runner.os }}-
+          key: duolite-${{ runner.os }}-easyrpg-package-fluidsynth-v2
+          restore-keys: |
+            duolite-${{ runner.os }}-easyrpg-package-fluidsynth-
+            duolite-${{ runner.os }}-
       - name: Cold source-built package, corresponding sources and functional ARM replay
         env:
           EASYRPG_PACKAGE_QA: 'ed73856baf109d320370a62574f3c6bba4d87716'
@@ -53,3 +55,14 @@ jobs:
             cat build/work/easyrpg-qa/receipt.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Retain only compiler/download cache even if later QA fails. The next job
+      # still makes a new Buildroot O=; no runner object-tree checkpoint.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && hashFiles('build/work/easyrpg-qa/arm/.config') != ''
+        with:
+          path: |
+            build/work/native-dl/*/*.tar.*
+            build/work/native-dl/*/*.zip
+            build/work/native-ccache
+          key: duolite-${{ runner.os }}-easyrpg-package-fluidsynth-${{ github.run_id }}-${{ github.run_attempt }}
