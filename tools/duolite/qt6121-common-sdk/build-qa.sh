@@ -9,17 +9,26 @@ base=232860e8adfcc3e77dfda7886c162dcc9974eb77
 pr2=b5e43bd5a2c62d64a4ab042441d155031801e8be
 prior=e32b592500c71f281fb0f893c66c5d34eae5df96
 first=fd4822e150b59dc037516044e7eb161ffb3cf058
+metadata_fix=9eb3e726cb03c1810cef3a2ff495ae7ee6b9e408
+previous_gate=64de2147bfcd6de6902ecbb0088c5b0008f50e62
 repo=$(realpath "$1")
 w=$(realpath -m "$2")
 logs=$(realpath -m "$3")
 tmp=$(realpath "$RUNNER_TEMP")
 here=$(cd -- "$(dirname "$0")" && pwd -P)
 candidate=$(git -C "$here" rev-parse --show-toplevel)
-[[ $(git -C "$repo" rev-parse HEAD) == "$base" &&
-   $(git -C "$candidate" rev-parse HEAD) == "${GITHUB_SHA:?}" &&
-   $(git -C "$candidate" rev-parse HEAD^) == "$prior" &&
-   $(git -C "$candidate" rev-parse HEAD^^) == "$first" &&
-   $(git -C "$candidate" rev-parse HEAD^^^) == "$pr2" ]] || exit 78
+[[ $(git -C "$repo" remote get-url origin) == https://github.com/dj5927/bananaos_duo &&
+   $(git -C "$candidate" remote get-url origin) == https://github.com/dj5927/bananaos_duo &&
+   $(git -C "$repo" rev-parse --verify HEAD) == "$base" &&
+   $(git -C "$candidate" rev-parse --verify HEAD) == "${GITHUB_SHA:?}" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~1) == "$metadata_fix" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~2) == "$previous_gate" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~3) == "$prior" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~4) == "$first" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~5) == "$pr2" ]] || {
+  printf '%s\n' 'BLOCKED: exact Qt QA source lineage or checkout depth changed' >&2
+  exit 78
+}
 [[ "$w" == "$tmp/"* && "$logs" == "$tmp/"* && "$logs" != "$w/"* &&
    "$w" != "$logs/"* && "$w" != "$logs" && ! -e "$w" && ! -e "$logs" ]] || exit 78
 mkdir -- "$logs"
