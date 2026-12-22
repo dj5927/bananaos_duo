@@ -49,7 +49,8 @@ with TemporaryDirectory(prefix='duo-bf-policy-') as d:
         assert before==[p.read_bytes() for p in (cfg,card)]
         count+=1
     check()
-    check('bananafront')
+    # Existing explicit BananaFront selections on Duo Lite use the same narrow, preflighted route.
+    check('bananafront',output=f'BF:{rom}',calls=1)
     check('retroarch')
     check('bananafront_duo_test',output=f'BF:{rom}',calls=1)
     check('bananafront_duo_test',output=f'BF:{rom}',calls=1,status=69,GAME_RC='69')

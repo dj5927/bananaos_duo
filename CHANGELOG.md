@@ -1,5 +1,12 @@
 # Changes
 
+## 0.8.0-alpha.4
+
+- Restore executable mode on the Duo RetroArch runtime wrapper so BananaFront and RetroArch/LeaFront launches can reach their runner.
+- Honor the user's existing explicit BananaFront choice on Duo Lite through the same tested core and display-lease preflight.
+- Prime Duo menu audio during UI startup so the first cue and its game handoff do not pay the cold ALSA device-open delay.
+
+
 ## 0.1.0-alpha.46
 
 - Initialize the upper touchscreen after panel power-up and expose both touchscreens to apps.

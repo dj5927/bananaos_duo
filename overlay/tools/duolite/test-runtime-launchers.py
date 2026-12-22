@@ -5,6 +5,8 @@ from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
 src = repo/'system/rootfs/usr/libexec/banana'
+runner = src/'run-retroarch-duolite'
+assert runner.stat().st_mode & 0o111, f'{runner} must be installed executable'
 root_re = re.compile(r'(?<![A-Za-z0-9_}])/(data|etc|run|usr|sys|proc)(?=/|\b)')
 with tempfile.TemporaryDirectory(prefix='duo-runtime-mocked-') as ring:
     root = Path(ring)
