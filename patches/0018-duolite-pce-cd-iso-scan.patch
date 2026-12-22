@@ -1,0 +1,12 @@
+diff --git a/system/rootfs/etc/banana/systems.conf b/system/rootfs/etc/banana/systems.conf
+--- a/system/rootfs/etc/banana/systems.conf
++++ b/system/rootfs/etc/banana/systems.conf
+@@ -109,7 +109,7 @@
+ [pcenginecd]
+ name = PC Engine CD
+ maker = NEC
+-ext = cue ccd chd toc m3u
++ext = cue ccd chd toc m3u iso
+ run = /usr/libexec/banana/run-retroarch mednafen_pce_fast %ROM%
+ perf = balanced
+ aliases = pc engine cd, pcecd, turbografx-cd, tg16cd
