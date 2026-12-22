@@ -12,13 +12,19 @@ LIBEXEC = ("libexec", "bin", "lib/qt6/libexec")
 
 
 def path_in(root, paths):
-    candidates = {p.resolve() for name in paths if (p := root / name).is_file()}
+    # Validate canonical paths for confinement/identity, but run the validated
+    # path as spelled: Buildroot dispatches its compiler on argv[0].
+    candidates = {}
+    for name in paths:
+        p = root / name
+        if p.is_file():
+            candidates.setdefault(p.resolve(), p)
     if len(candidates) != 1:
         raise ValueError(f"missing or ambiguous: {', '.join(paths)}")
-    p = candidates.pop()
-    if not p.is_relative_to(root.resolve()):
-        raise ValueError(f"SDK object escaped dedicated root: {p.name}")
-    return p
+    real, logical = next(iter(candidates.items()))
+    if not real.is_relative_to(root.resolve()):
+        raise ValueError(f"SDK object escaped dedicated root: {logical.name}")
+    return logical
 
 
 def run(p, *args):
@@ -38,20 +44,40 @@ def cmake_module(prefix, name):
         raise ValueError(f"CMake Qt {name or 'root'} version mismatch: {p.name}")
 
 
-def sdk_ok(out, logdir):
+def locate_toolchain(out):
     host = (out / "host").resolve(strict=True)
-    stage = (out / "staging").resolve(strict=True)
+    if not host.is_relative_to(out):
+        raise ValueError("host escaped dedicated output")
+    cc = path_in(host, ["bin/aarch64-linux-g++", "bin/aarch64-buildroot-linux-gnu-g++"])
+    triple = run(cc, "-dumpmachine").strip()
+    if triple != "aarch64-buildroot-linux-gnu" or run(cc, "-dumpfullversion").strip() != "14.3.0":
+        raise ValueError("wrong toolchain; Duo AArch64 Bootlin 14.3.0 required")
+    configured_sysroot = Path(run(cc, "-print-sysroot").strip())
+    if not configured_sysroot.is_absolute():
+        raise ValueError("compiler did not report an absolute sysroot")
+    stage = configured_sysroot.resolve(strict=True)
+    if stage != host / triple / "sysroot":
+        raise ValueError("compiler sysroot disagrees with dedicated target staging")
+    # The out/staging convenience symlink is created by staging-finalize,
+    # which is intentionally not run for package-only Buildroot.
+    alias = out / "staging"
+    if alias.is_symlink() or alias.exists():
+        if alias.resolve(strict=True) != stage:
+            raise ValueError("staging link disagrees with compiler sysroot")
+    path_in(host, ["share/buildroot/toolchainfile.cmake"])
+    return host, stage
+
+
+def sdk_ok(out, logdir):
+    host, stage = locate_toolchain(out)
     target = (out / "target").resolve(strict=True)
-    if not stage.is_relative_to(host) or not target.is_relative_to(out):
-        raise ValueError("staging/target escaped dedicated output")
+    if not target.is_relative_to(out):
+        raise ValueError("target escaped dedicated output")
+    print(f"target_sysroot={stage}", flush=True)
     cmake = path_in(host, ["bin/cmake"])
     m = re.search(r"cmake version (\d+)\.(\d+)\.(\d+)", run(cmake, "--version"))
     if not m or tuple(map(int, m.groups())) < (3, 25, 0):
         raise ValueError("Qt 6.12 needs CMake >=3.25")
-    cc = path_in(host, ["bin/aarch64-buildroot-linux-gnu-g++"])
-    if not run(cc, "-dumpmachine").strip().startswith("aarch64-") or run(cc, "-dumpfullversion").strip() != "14.3.0":
-        raise ValueError("wrong toolchain; Duo AArch64 Bootlin 14.3.0 required")
-    path_in(host, ["share/buildroot/toolchainfile.cmake"])
     cmake_module(host, "")
     for name in ("", "Core", "Gui", "GuiPrivate", "Widgets", "WaylandClient", "DBus",
                  "Concurrent", "Multimedia", "ShaderTools"):
@@ -86,9 +112,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("out", type=Path)
     p.add_argument("logs", type=Path)
+    p.add_argument("--print-sysroot", action="store_true")
     a = p.parse_args()
     try:
-        sdk_ok(a.out.resolve(), a.logs.resolve(strict=True))
+        out = a.out.resolve(strict=True)
+        if a.print_sysroot:
+            print(locate_toolchain(out)[1])
+        else:
+            sdk_ok(out, a.logs.resolve(strict=True))
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         p.exit(1, f"Qt 6.12.1 SDK gate: {e}\n")
 

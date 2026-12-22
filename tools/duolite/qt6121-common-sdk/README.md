@@ -54,3 +54,16 @@ Executables and rootfs are never uploaded from this workflow. Qt's version floor
 alone does not solve newer DuckStation redistribution, Mesa WSI, or device
 display/application requirements. ARMSX2/Azahar need their own source and running
 application tests.
+
+## First-build receipt and targeted retry
+
+[Run 50985494215](https://github.com/dj5927/bananaos_duo/actions/runs/50985494215)
+compiled and installed the Qt 6.12.1 packages, actual ARM Wayland QPA and
+same-release native scanner; it stopped before CMake/client execution because
+the verifier expected an `out/staging` alias. Buildroot only creates that alias
+at `staging-finalize` (intentionally not run). The fixed verifier executes the
+validated compiler symlink by its original name, because the Buildroot wrapper
+dispatches by that name, and checks the exact local `-print-sysroot`. The Qt
+client uses the same verified path. Nothing changes in Qt build recipes or
+production. The lost hosted job uploaded diagnostics only; testing the client
+in a new job needs new QA package outputs, not a full firmware rebuild.

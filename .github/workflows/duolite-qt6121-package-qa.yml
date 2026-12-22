@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,7 +45,7 @@ jobs:
             build-essential patch gzip bzip2 perl tar cpio unzip rsync file bc wget curl \
             ca-certificates python3 git make libncurses-dev libssl-dev qemu-user-static \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross pkg-config xz-utils
-      - name: Build the Qt packages and test the actual ARM client
+      - name: Build Qt packages and verify installed SDK before ARM Wayland client
         run: |
           bash tools/duolite/qt6121-common-sdk/build-qa.sh "$GITHUB_WORKSPACE/duo-source" "$RUNNER_TEMP/qt6121-work" "$RUNNER_TEMP/qt6121-logs"
       - name: Preserve diagnostics only

@@ -6,7 +6,8 @@ set -euo pipefail
 [[ "${GITHUB_REPOSITORY:-}" == dj5927/bananaos_duo &&
    "${GITHUB_REF:-}" == refs/heads/review/duolite-qt6121-package-qa ]] || exit 78
 base=232860e8adfcc3e77dfda7886c162dcc9974eb77
-prior=b5e43bd5a2c62d64a4ab042441d155031801e8be
+pr2=b5e43bd5a2c62d64a4ab042441d155031801e8be
+prior=fd4822e150b59dc037516044e7eb161ffb3cf058
 repo=$(realpath "$1")
 w=$(realpath -m "$2")
 logs=$(realpath -m "$3")
@@ -15,13 +16,14 @@ here=$(cd -- "$(dirname "$0")" && pwd -P)
 candidate=$(git -C "$here" rev-parse --show-toplevel)
 [[ $(git -C "$repo" rev-parse HEAD) == "$base" &&
    $(git -C "$candidate" rev-parse HEAD) == "${GITHUB_SHA:?}" &&
-   $(git -C "$candidate" rev-parse HEAD^) == "$prior" ]] || exit 78
+   $(git -C "$candidate" rev-parse HEAD^) == "$prior" &&
+   $(git -C "$candidate" rev-parse HEAD^^) == "$pr2" ]] || exit 78
 [[ "$w" == "$tmp/"* && "$logs" == "$tmp/"* && "$logs" != "$w/"* &&
    "$w" != "$logs/"* && "$w" != "$logs" && ! -e "$w" && ! -e "$logs" ]] || exit 78
 mkdir -- "$logs"
 # Keep stderr of every stage, particularly the post-build SDK gate.
 exec > >(tee -a "$logs/entrypoint.log") 2>&1
-printf '%s\n' "qa_commit=$GITHUB_SHA" "pr2_parent=$prior" "firmware_source=$base"
+printf '%s\n' "qa_commit=$GITHUB_SHA" "pr2_parent=$pr2" "previous_qa=$prior" "firmware_source=$base"
 free=$(df --output=avail -k "$tmp" | tail -1 | tr -d ' ')
 [[ "$free" =~ ^[0-9]+$ && "$free" -ge 41943040 ]] || { echo 'BLOCKED: <40 GiB free'; exit 78; }
 jobs=${DUO_QT6121_JOBS:-2}
@@ -47,9 +49,10 @@ timeout -k 90 235m make -C "$w/br" O="$w/out" -j "$jobs" \
     qt6base qt6multimedia qt6shadertools host-qt6tools weston 2>&1 | tee "$logs/packages.log"
 python3 -B "$here/check-sdk.py" "$w/out" "$logs" 2>&1 | tee "$logs/sdk.log"
 o="$w/out"
+sysroot=$(python3 -B "$here/check-sdk.py" "$o" "$logs" --print-sysroot)
 timeout -k 10 5m "$o/host/bin/cmake" -S "$here/smoke" -B "$w/widget" \
     -DCMAKE_TOOLCHAIN_FILE="$o/host/share/buildroot/toolchainfile.cmake" \
-    -DQT_HOST_PATH="$o/host" -DQt6_DIR="$o/staging/usr/lib/cmake/Qt6" \
+    -DQT_HOST_PATH="$o/host" -DQt6_DIR="$sysroot/usr/lib/cmake/Qt6" \
     -DCMAKE_SKIP_RPATH=ON 2>&1 | tee "$logs/client-configure.log"
 timeout -k 20 10m "$o/host/bin/cmake" --build "$w/widget" -j "$jobs" 2>&1 | tee "$logs/client-build.log"
 readelf -hdV "$w/widget/duo-qt6-wayland-smoke" > "$logs/client-elf.txt"
