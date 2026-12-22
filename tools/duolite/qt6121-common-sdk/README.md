@@ -1,38 +1,56 @@
-# Shared Qt 6.12.1 SDK candidate (Duo Lite, package-only)
+# Duo Lite shared Qt 6.12.1 SDK, package-only test
 
-A separate QA lane using the maintainer's opt-in Wayland profile as the
-starting point. This does not replace the Qt 6.11.3 runtime trial.
-It patches a private copy of pinned Buildroot 2026.02.3, keeping QtBase,
-QtWayland, Qt Multimedia, Qt Shader Tools and host Linguist tools on
-one release. No edits to the stock defconfig, Mesa recipe or release workflow.
+Based on [Aleksei's draft PR #2](https://github.com/dj5927/bananaos_duo/pull/2),
+head `b5e43bd5a2c62d64a4ab042441d155031801e8be`, with unchanged Qt recipe source and
+license hashes from [the Buildroot delta](https://github.com/buildroot/buildroot/compare/679b9ead7620bbf193620d1ebf56f53c1764d37a...ce3c277588164b72640e173f4e78f754443a6c19).
+The runner prepares exactly `232860e8adfcc3e77dfda7886c162dcc9974eb77` with
+Buildroot 2026.02.3. Neither firmware defaults nor the Qt 6.11.3 branch changes.
+This is independent of Azahar PRs and the SDL EasyPSP frontend.
 
-The package delta is scoped to the required Qt modules and derived from
-[Buildroot 679b9ead..ce3c277](https://github.com/buildroot/buildroot/compare/679b9ead7620bbf193620d1ebf56f53c1764d37a...ce3c277588164b72640e173f4e78f754443a6c19).
-It retains upstream source and license hashes, host/target tool setup,
-and the relevant Qt Multimedia and Wayland changes. The isolated profile
-rejects enabling other Qt modules not covered by this backport.
+## Why the branch has a small extra QtBase patch
 
-- Azahar RF needs Widgets, Multimedia, Concurrent, D-Bus and private GUI/QPA.
-- ARMSX2 3.0.4's Qt frontend needs at least Qt 6.10, matching private Qt
-  headers and host tools.
-- The audited DuckStation source snapshot requires at least Qt 6.12.1.
-  This is a version-gate check, not a proposal to repackage its AppImage
-  or proof that its standalone source build is supported here.
-- The existing PPSSPP 2.0.1 SDL frontend does not require Qt.
+The [Qt 6.11.3 QA run](https://github.com/dj5927/bananaos_duo/actions/runs/50978094429)
+reached compilation and installed QtBase and Weston. Both legacy QtWayland
+configurations produced no work; CMake ignored the legacy client option and
+no Qt scanner or platform plugin was installed. Its software widget did not run.
 
-After `make prepare` in a disposable checkout, run with a fresh path
-outside the source tree (and a Linux PATH without whitespace):
+The actual 6.12.1 [Wayland client and QPA](https://github.com/qt/qtbase/blob/v6.12.1/src/plugins/platforms/wayland/CMakeLists.txt)
+and [host scanner](https://github.com/qt/qtbase/blob/v6.12.1/src/tools/qtwaylandscanner/CMakeLists.txt)
+build in QtBase. The supplemental patch uses a QA-only Kconfig option and
+adds direct Wayland build dependencies before QtBase configuration, with the
+host scanner forced on and target Wayland + EGL forced on. This is not the
+legacy QtWayland compositor package. Weston headless/kiosk is only a local test
+compositor, not a firmware service. The existing Mesa/Turnip recipe is
+untouched; loader Wayland WSI is not evidence that the stock X11-only
+Turnip ICD can present on Wayland.
 
-```sh
-work=/absolute/new-qt6121-qa
-python3 tools/duolite/qt6121-common-sdk/prepare.py build/source "$work"
-make -C "$work/br" O="$work/out" BR2_EXTERNAL="$PWD/build/source/buildroot" \
-    qt6base-source qt6wayland-source qt6multimedia-source qt6shadertools-source host-qt6tools-source
-```
+## Test gates
 
-The checks applied the recipe patch exactly, matched pinned host and target
-versions and enabled the intended dependencies, and downloaded and verified
-the five selected module archives. Local SDK compilation and the three
-Qt emulator frontend builds have not been completed. Wayland is enabled in
-the Vulkan loader; the stock Turnip ICD recipe remains X11-only. No GPU,
-physical panel or gameplay result is claimed.
+1. `make prepare` from the pinned firmware input; independently run this
+   branch's `prepare.py <prepared source> <fresh isolated scratch>`.
+   This applies the upstream backport and the supplemental diff. Exact Buildroot
+   module hashes, matched versions and expected dependency edges must pass.
+2. The internal branch-only workflow first verifies the disposable runner, at
+   least 40 GiB free, and the real AArch64 QEMU AF_UNIX/memfd/SCM_RIGHTS probe.
+   It compiles only QtBase, Qt Multimedia, ShaderTools, host Linguist and
+   headless Weston (including their Buildroot dependencies). No firmware
+   images, credentials, release, public assets, device access, or OTA.
+3. Require the actual 6.12.1 host and AArch64 SDK modules, GuiPrivate config,
+   platform plugin and exact ARM ELF libraries. Exercise `qtwaylandscanner`
+   on original protocol XML, and verify real native moc, rcc, uic, lrelease
+   and qsb version output. Report failed checks to the logged receipt.
+4. Compile and start the client with the just-built target and forced named
+   Wayland socket, no X11/offscreen fallback. Observe the Qt QPA plugin,
+   real `xdg_surface` configure, exposure and all 48 QWidget pixels in
+   client memory. The test also directly exercises QtGui/QPA private headers,
+   QtConcurrent, local D-Bus message construction and Multimedia audio format
+   API, not a physical D-Bus bus or sound device.
+
+The seven Qt tarball source hashes match [Qt's published SHA-256 files](https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/).
+Original PR and amended local metadata checks passed. SDK compile and runtime
+pass require corresponding fresh hosted receipts; Kconfig is not evidence of
+build, QPA, KMS, Adreno output, real two-panel ownership/touch, audio or gameplay.
+Executables and rootfs are never uploaded from this workflow. Qt's version floor
+alone does not solve newer DuckStation redistribution, Mesa WSI, or device
+display/application requirements. ARMSX2/Azahar need their own source and running
+application tests.

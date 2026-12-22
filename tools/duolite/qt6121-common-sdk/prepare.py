@@ -14,8 +14,8 @@ TARGET = ("QT6BASE", "QT6WAYLAND", "QT6MULTIMEDIA", "QT6SHADERTOOLS",
 HOST = ("HOST_QT6BASE", "HOST_QT6WAYLAND", "HOST_QT6TOOLS",
         "HOST_QT6SHADERTOOLS", "HOST_QT6DECLARATIVE", "HOST_QT6SVG")
 REQUIRED = ("QT6BASE", "QT6BASE_CONCURRENT", "QT6BASE_DBUS", "QT6BASE_VULKAN",
-            "QT6WAYLAND", "QT6MULTIMEDIA", "QT6MULTIMEDIA_ALSA",
-            "HOST_QT6TOOLS", "HOST_QT6TOOLS_LINGUIST_TOOLS",
+            "QT6BASE_WAYLAND_QA", "QT6MULTIMEDIA", "QT6MULTIMEDIA_ALSA",
+            "QT6SHADERTOOLS", "WAYLAND", "LIBXKBCOMMON", "HOST_QT6TOOLS", "HOST_QT6TOOLS_LINGUIST_TOOLS",
             "WESTON_DEFAULT_HEADLESS", "MESA3D_ADRENO", "VULKAN_LOADER")
 
 
@@ -41,13 +41,16 @@ def main():
     work.mkdir()
     local = work / "br"
     subprocess.run(["cp", "-a", "--reflink=auto", str(br), str(local)], check=True)
-    patch = HERE / "buildroot-qt6121.patch"
-    for opts in (["--check"], []):
-        subprocess.run(["git", "-C", str(local), "apply", *opts, str(patch)],
-                       check=True)
+    for name in ("buildroot-qt6121.patch", "buildroot-qtbase-wayland.patch"):
+        patch = HERE / name
+        for opts in (["--check"], []):
+            subprocess.run(["git", "-C", str(local), "apply", *opts, str(patch)],
+                           check=True)
     config = work / "duolite-qt6121.defconfig"
     rows = fragment(HERE.parent / "qt6113-wayland/duolite-qt6-wayland.fragment")
     rows.remove("# BR2_PACKAGE_QT6BASE_VULKAN is not set")
+    rows.remove("BR2_PACKAGE_QT6WAYLAND=y")
+    rows = [row for row in rows if row != "# BR2_PACKAGE_QT6WAYLAND_COMPOSITOR is not set"]
     config.write_text((external / "configs/banana_duolite_defconfig").read_text()
                       + "\n" + "\n".join(rows + fragment(HERE / "config.fragment")) + "\n")
     env = {k: v for k, v in os.environ.items() if k not in
@@ -60,8 +63,12 @@ def main():
     for option in REQUIRED:
         if "BR2_PACKAGE_" + option + "=y" not in selected:
             raise SystemExit("Missing QA config: " + option)
-    if "BR2_PACKAGE_WESTON_DRM=y" in selected:
-        raise SystemExit("Weston must stay headless")
+    forbidden = ("WESTON_DRM", "WESTON_XWAYLAND", "QT6WAYLAND",
+                 "QT6BASE_XCB", "QT6BASE_EGLFS", "QT6TOOLS",
+                 "QT6DECLARATIVE", "QT6SVG")
+    for pkg in forbidden:
+        if "BR2_PACKAGE_" + pkg + "=y" in selected:
+            raise SystemExit("Unexpected package in client-only QA: " + pkg)
     for opt in selected:
         if opt.startswith("BR2_PACKAGE_QT6") and opt.endswith("=y"):
             pkg = opt.split("=", 1)[0].removeprefix("BR2_PACKAGE_")
@@ -70,7 +77,8 @@ def main():
                 raise SystemExit("Qt module outside this backport: " + pkg)
 
     keys = [p + "_VERSION" for p in TARGET + HOST]
-    keys += ["QT6BASE_SITE", "QT6WAYLAND_DEPENDENCIES", "QT6MULTIMEDIA_DEPENDENCIES",
+    keys += ["QT6BASE_SITE", "QT6BASE_CONF_OPTS", "HOST_QT6BASE_CONF_OPTS",
+             "QT6BASE_DEPENDENCIES", "HOST_QT6BASE_DEPENDENCIES", "QT6MULTIMEDIA_DEPENDENCIES",
              "HOST_QT6TOOLS_DEPENDENCIES", "HOST_QT6TOOLS_CONF_OPTS", "VULKAN_LOADER_CONF_OPTS",
              "CMAKE_VERSION"]
     report = subprocess.check_output(make + ["-s", "--no-print-directory", "printvars",
@@ -81,7 +89,12 @@ def main():
                 "HOST_QT6SHADERTOOLS_VERSION", "HOST_QT6TOOLS_VERSION"):
         if fields.get(key) != VERSION:
             raise SystemExit(f"Expected {key}={VERSION}, got {fields.get(key)}")
-    for key, word in (("QT6WAYLAND_DEPENDENCIES", "host-qt6wayland"),
+    for key, word in (("QT6BASE_DEPENDENCIES", "wayland"),
+                      ("QT6BASE_DEPENDENCIES", "host-wayland"),
+                      ("QT6BASE_CONF_OPTS", "-DFEATURE_wayland=ON"),
+                      ("QT6BASE_CONF_OPTS", "-DFEATURE_waylandscanner=ON"),
+                      ("HOST_QT6BASE_DEPENDENCIES", "host-wayland"),
+                      ("HOST_QT6BASE_CONF_OPTS", "-DFEATURE_qtwaylandscanner=ON"),
                       ("QT6MULTIMEDIA_DEPENDENCIES", "qt6shadertools"),
                       ("HOST_QT6TOOLS_DEPENDENCIES", "host-qt6base")):
         if word not in fields.get(key, "").split():

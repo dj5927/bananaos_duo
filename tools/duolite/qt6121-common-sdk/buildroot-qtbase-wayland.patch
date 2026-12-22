@@ -1,0 +1,39 @@
+diff --git a/package/qt6/qt6base/Config.in b/package/qt6/qt6base/Config.in
+--- a/package/qt6/qt6base/Config.in
++++ b/package/qt6/qt6base/Config.in
+@@ -78,6 +78,16 @@
+ 	depends on BR2_PACKAGE_QT6_GL_SUPPORTS
+ 	select BR2_PACKAGE_QT6BASE_OPENGL
+ 
++config BR2_PACKAGE_QT6BASE_WAYLAND_QA
++	bool "QA Wayland client (QtBase since Qt 6.11)"
++	depends on BR2_PACKAGE_QT6BASE_GUI
++	depends on BR2_PACKAGE_QT6_GL_SUPPORTS
++	select BR2_PACKAGE_WAYLAND
++	select BR2_PACKAGE_LIBXKBCOMMON
++	help
++	  Enable QtBase's Wayland client and matching host protocol scanner
++	  only in the disposable Duo Lite package QA profile.
++
+ config BR2_PACKAGE_QT6BASE_DEFAULT_QPA
+ 	string "Default graphical platform"
+ 	help
+diff --git a/package/qt6/qt6base/qt6base.mk b/package/qt6/qt6base/qt6base.mk
+--- a/package/qt6/qt6base/qt6base.mk
++++ b/package/qt6/qt6base/qt6base.mk
+@@ -330,6 +330,15 @@
+ QT6BASE_CONF_OPTS += -DFEATURE_gui=OFF
+ endif
+ 
++# Qt 6.11+ provides the default Wayland QPA and scanner in QtBase.
++# Supply direct build prerequisites, not whatever a later package installs.
++ifeq ($(BR2_PACKAGE_QT6BASE_WAYLAND_QA),y)
++QT6BASE_DEPENDENCIES += host-wayland wayland libegl libxkbcommon
++QT6BASE_CONF_OPTS += -DFEATURE_wayland=ON -DFEATURE_waylandscanner=ON -DFEATURE_egl=ON
++HOST_QT6BASE_DEPENDENCIES += host-wayland
++HOST_QT6BASE_CONF_OPTS += -DFEATURE_qtwaylandscanner=ON -DFEATURE_wayland=OFF
++endif
++
+ QT6BASE_DEFAULT_QPA = $(call qstrip,$(BR2_PACKAGE_QT6BASE_DEFAULT_QPA))
+ QT6BASE_CONF_OPTS += $(if $(QT6BASE_DEFAULT_QPA),-DQT_QPA_DEFAULT_PLATFORM=$(QT6BASE_DEFAULT_QPA))
+ 
