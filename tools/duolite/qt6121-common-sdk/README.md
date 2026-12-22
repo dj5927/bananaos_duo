@@ -67,3 +67,21 @@ dispatches by that name, and checks the exact local `-print-sysroot`. The Qt
 client uses the same verified path. Nothing changes in Qt build recipes or
 production. The lost hosted job uploaded diagnostics only; testing the client
 in a new job needs new QA package outputs, not a full firmware rebuild.
+
+[Run 50995811765](https://github.com/dj5927/bananaos_duo/actions/runs/50995811765)
+reached the exact sysroot and installed all Qt packages again. Buildroot used
+`/usr/local/bin/cmake`, so no SDK-specific CMake was installed. The test now
+asks Buildroot for its own tool choice, validates that executable/version and
+the exact Bootlin target/sysroot, and compiles an ARM C++ witness via CMake
+and runs it with QEMU's controlled arguments and environment **before** the
+expensive Qt compilation. QT_HOST_PATH names only the matching native tools;
+Qt6_DIR and CMake package search point only to the target root. The genuine
+Qt SDK scanner, tools, module CMake configs and AArch64 plugin/libraries
+are still verified after install, and the real test still requires XDG
+surface and pixel evidence. The early CMake/QEMU witness is not a Qt app.
+
+Only four byte-checked public Qt .tar.xz source archives may enter a pinned
+GitHub Actions cache. This avoids re-fetching those sources on future runs;
+it does not save or reuse an unknown SDK, runner image, build tree, binaries
+or firmware. The previous sealed workflow artifacts contained diagnostics
+only, so this does not recover their vanished compilation outputs.

@@ -68,17 +68,57 @@ def locate_toolchain(out):
     return host, stage
 
 
-def sdk_ok(out, logdir):
+def build_tools(out, report, ready=False):
+    rows = {}
+    keys = {"BR2_CMAKE", "BR2_CMAKE_HOST_DEPENDENCY", "TARGET_CXX", "HOST_DIR", "STAGING_DIR"}
+    for line in report.read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key not in keys or key in rows:
+            raise ValueError(f"unexpected or duplicate Buildroot tool contract row: {key}")
+        rows[key] = value
+    if not keys - {"BR2_CMAKE_HOST_DEPENDENCY"} <= rows.keys():
+        raise ValueError("missing Buildroot tool contract variable")
+    host = out / "host"
+    stage = host / "aarch64-buildroot-linux-gnu" / "sysroot"
+    cc = host / "bin/aarch64-linux-g++"
+    if (rows["HOST_DIR"], rows["STAGING_DIR"], rows["TARGET_CXX"]) != tuple(map(str, (host, stage, cc))):
+        raise ValueError("unexpected Buildroot host/staging/compiler layout")
+    cmake = Path(rows["BR2_CMAKE"])
+    dep = rows.get("BR2_CMAKE_HOST_DEPENDENCY", "")
+    if not cmake.is_absolute() or any(x.isspace() for x in str(cmake)):
+        raise ValueError("Buildroot selected nonabsolute CMake path")
+    if dep == "host-cmake":
+        if cmake != host / "bin/cmake":
+            raise ValueError("Buildroot host-cmake dependency disagrees with its path")
+        if not ready:
+            return cmake, dep
+        if not cmake.resolve(strict=True).is_relative_to(host):
+            raise ValueError("materialized CMake escaped SDK")
+    elif dep == "":
+        if cmake.name not in ("cmake", "cmake3") or not any(
+                cmake.resolve(strict=True).is_relative_to(Path(prefix))
+                for prefix in ("/usr", "/opt", "/home/linuxbrew/.linuxbrew")):
+            raise ValueError("Buildroot runner CMake is outside approved system tool paths")
+    else:
+        raise ValueError("unexpected Buildroot CMake dependency")
+    version = re.search(r"cmake version (\d+)\.(\d+)\.(\d+)", run(cmake, "--version"))
+    if not version or tuple(map(int, version.groups())) < (3, 25, 0):
+        raise ValueError("Qt 6.12 requires versioned CMake >=3.25")
+    if ready and locate_toolchain(out) != (host, stage):
+        raise ValueError("live compiler sysroot does not match Buildroot tool plan")
+    return cmake, dep
+
+
+def sdk_ok(out, logdir, report):
     host, stage = locate_toolchain(out)
+    build_tools(out, report, ready=True)
     target = (out / "target").resolve(strict=True)
     if not target.is_relative_to(out):
         raise ValueError("target escaped dedicated output")
     print(f"target_sysroot={stage}", flush=True)
-    cmake = path_in(host, ["bin/cmake"])
-    m = re.search(r"cmake version (\d+)\.(\d+)\.(\d+)", run(cmake, "--version"))
-    if not m or tuple(map(int, m.groups())) < (3, 25, 0):
-        raise ValueError("Qt 6.12 needs CMake >=3.25")
-    cmake_module(host, "")
+    for name in ("", "CoreTools", "GuiTools", "WaylandScannerTools",
+                 "LinguistTools", "ShaderToolsTools"):
+        cmake_module(host, name)
     for name in ("", "Core", "Gui", "GuiPrivate", "Widgets", "WaylandClient", "DBus",
                  "Concurrent", "Multimedia", "ShaderTools"):
         cmake_module(stage / "usr", name)
@@ -113,13 +153,24 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("logs", type=Path)
     p.add_argument("--print-sysroot", action="store_true")
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--plan", action="store_true")
+    modes.add_argument("--ready-cmake", action="store_true")
+    p.add_argument("--tool-plan", type=Path)
     a = p.parse_args()
     try:
         out = a.out.resolve(strict=True)
         if a.print_sysroot:
             print(locate_toolchain(out)[1])
         else:
-            sdk_ok(out, a.logs.resolve(strict=True))
+            if a.tool_plan is None:
+                raise ValueError("--tool-plan is required")
+            if a.plan:
+                print(build_tools(out, a.tool_plan)[1] or "runner-cmake")
+            elif a.ready_cmake:
+                print(build_tools(out, a.tool_plan, ready=True)[0])
+            else:
+                sdk_ok(out, a.logs.resolve(strict=True), a.tool_plan)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         p.exit(1, f"Qt 6.12.1 SDK gate: {e}\n")
 
