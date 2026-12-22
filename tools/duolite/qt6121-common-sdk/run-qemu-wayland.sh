@@ -2,6 +2,7 @@
 # Test only the target QPA and QWidget over a local Weston socket under QEMU.
 set -euo pipefail
 [[ "${DUO_QT6121_INTERNAL_QA:-}" == 1 && "${RUNNER_ENVIRONMENT:-}" == github-hosted && $# == 4 ]] || exit 78
+here=$(cd -- "$(dirname "$0")" && pwd -P)
 target=$(realpath "$1")
 widget=$(realpath "$2")
 root=$(realpath -m "$3")
@@ -22,6 +23,8 @@ trap off EXIT
 trap 'exit 78' INT TERM HUP
 mkdir "$root"
 cp -a --reflink=auto "$target/." "$root/"
+# Revalidate after the copy, before any chroot, mounts or compositor startup.
+python3 -B "$here/check-xkb-target.py" "$root" | tee "$logs/xkb-runtime-root.log"
 mkdir -p "$root"/{qa,run/qtqa,dev,tmp}
 chmod 1777 "$root/tmp"
 chmod 0700 "$root/run/qtqa"

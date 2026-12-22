@@ -10,6 +10,7 @@ pr2=b5e43bd5a2c62d64a4ab042441d155031801e8be
 prior=e32b592500c71f281fb0f893c66c5d34eae5df96
 first=fd4822e150b59dc037516044e7eb161ffb3cf058
 metadata_fix=9eb3e726cb03c1810cef3a2ff495ae7ee6b9e408
+previous_weston=33cd69d13e50081c691fd9dc28185668c46ef862
 previous_gate=64de2147bfcd6de6902ecbb0088c5b0008f50e62
 repo=$(realpath "$1")
 w=$(realpath -m "$2")
@@ -21,11 +22,12 @@ candidate=$(git -C "$here" rev-parse --show-toplevel)
    $(git -C "$candidate" remote get-url origin) == https://github.com/dj5927/bananaos_duo &&
    $(git -C "$repo" rev-parse --verify HEAD) == "$base" &&
    $(git -C "$candidate" rev-parse --verify HEAD) == "${GITHUB_SHA:?}" &&
-   $(git -C "$candidate" rev-parse --verify HEAD~1) == "$metadata_fix" &&
-   $(git -C "$candidate" rev-parse --verify HEAD~2) == "$previous_gate" &&
-   $(git -C "$candidate" rev-parse --verify HEAD~3) == "$prior" &&
-   $(git -C "$candidate" rev-parse --verify HEAD~4) == "$first" &&
-   $(git -C "$candidate" rev-parse --verify HEAD~5) == "$pr2" ]] || {
+   $(git -C "$candidate" rev-parse --verify HEAD~1) == "$previous_weston" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~2) == "$metadata_fix" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~3) == "$previous_gate" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~4) == "$prior" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~5) == "$first" &&
+   $(git -C "$candidate" rev-parse --verify HEAD~6) == "$pr2" ]] || {
   printf '%s\n' 'BLOCKED: exact Qt QA source lineage or checkout depth changed' >&2
   exit 78
 }
@@ -97,6 +99,12 @@ python3 -B "$here/qt-source-cache.py" restore "$source_cache" "$w/dl"
 timeout -k 15 12m "${build[@]}" qt6base-source qt6multimedia-source qt6shadertools-source     host-qt6tools-source 2>&1 | tee "$logs/source.log"
 python3 -B "$here/qt-source-cache.py" stage "$source_cache" "$w/dl" | tee "$logs/source-cache.log"
 printf 'cache_ready=1\n' >> "$GITHUB_OUTPUT"
+
+# Named builds do not install Kconfig-only runtime dependencies for Weston.
+# Materialize the pinned XKB database in the intended target before the long Qt build.
+grep -Fx BR2_PACKAGE_XKEYBOARD_CONFIG=y "$o/.config"
+timeout -k 20 25m "${build[@]}" -j "$jobs" xkeyboard-config 2>&1 | tee "$logs/xkb-package.log"
+python3 -B "$here/check-xkb-target.py" "$o/target" | tee "$logs/xkb-target.log"
 
 # QtWaylandClient and its scanner are built by qt6base (Qt >=6.11); do not
 # build or count the legacy qt6wayland repository as a QPA test.
