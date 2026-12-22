@@ -1,5 +1,14 @@
 # Development handoff
 
+## Optional Azahar RF Qt review
+
+[RF Qt/Wayland preflight](../tools/duolite/azahar-rf-qt-preflight/README.md)
+extends the private QA SDK only. Buildroot Kconfig and host loader mocks pass;
+the probe cross-links against a ROCKNIX AArch64 reference SDK. A matched
+BananaOS SDK, live compositor and physical output are unverified. This
+review does not add an emulator, change the default image or publish an OTA.
+
+
 Last reviewed: **2026-11-24**. This file records a dated snapshot; check GitHub,
 the device and local manifests before assuming a build is installed or published.
 Stable project rules live in [AGENTS.md](../AGENTS.md), not in this snapshot.
