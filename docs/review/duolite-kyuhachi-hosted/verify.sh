@@ -87,6 +87,31 @@ cp "$(dirname "$built")/link.log" "$scratch/logs/link.log"
 grep -Eq 'objects [1-9][0-9]* audited collisions [0-9]+ unresolved 0 exit 0' "$scratch/logs/package.log"
 test -x "$binary"
 test "$(cat "$target/$runtime/trial-ready")" = kyuhachi-duolite-leased-top-v1
+# A package target is intentionally pre-target-finalize. Apply only the
+# exact pinned Buildroot finalizer's RPATH slice; no images/target-finalize.
+# DT_RPATH in libfreetype/libxcb otherwise prefers the toolchain sysroot.
+original_binary_sha="$(sha256sum "$binary" | cut -d" " -f1)"
+for f in libfreetype.so.6 libxcb.so.1; do
+  printf '== %s before ==\n' "$f"
+  readelf -d "$target/usr/lib/$f"
+done >"$scratch/logs/rpath-before.txt"
+make -C "$out" "${args[@]}" BR2_JLEVEL=2 host-patchelf 2>&1 | tee "$scratch/logs/host-patchelf.log"
+HOST_DIR="$out/host" STAGING_DIR="$out/staging" TARGET_DIR="$target" \
+  PER_PACKAGE_DIR="$out/per-package" PARALLEL_JOBS=2 \
+  bash "$S/.buildroot/support/scripts/fix-rpath" target
+test "$(sha256sum "$binary" | cut -d" " -f1)" = "$original_binary_sha"
+for f in libfreetype.so.6 libxcb.so.1; do
+  printf '== %s after ==\n' "$f"
+  readelf -d "$target/usr/lib/$f"
+done >"$scratch/logs/rpath-after.txt"
+if grep -E '\((RPATH|RUNPATH)\).*[/]host[/]' "$scratch/logs/rpath-after.txt"; then exit 85; fi
+for lib in libbz2.so.1.0 libXau.so.6 libXdmcp.so.6; do
+  p="$(readlink -e "$target/usr/lib/$lib")"
+  case "$p" in "$target/"*) ;; *) exit 85 ;; esac
+  readelf -h "$p" | grep -E 'Machine: +AArch64'
+  readelf -d "$p" | grep -F "Library soname: [$lib]"
+  sha256sum "$p"
+done >"$scratch/logs/target-providers.txt"
 readelf -hld "$binary" > "$scratch/logs/elf.txt"
 grep -Eq 'Machine: +AArch64' "$scratch/logs/elf.txt"
 ! grep -Eq '\((RUNPATH|RPATH)\)' "$scratch/logs/elf.txt"
@@ -118,7 +143,7 @@ for line in text.splitlines():
         path=str(root/path.lstrip('/'))
     assert pathlib.Path(path).resolve(strict=True).is_relative_to(root),line
     linked[name]=path
-assert {'libSDL2-2.0.so.0','libfluidsynth.so.3'}<=linked.keys(),linked
+assert {'libSDL2-2.0.so.0','libfluidsynth.so.3','libbz2.so.1.0','libXau.so.6','libXdmcp.so.6'}<=linked.keys(),linked
 CHECK
 # Do not mount /dev, enter a GPU namespace or add a ROM. Fixture opens its own memfd.
 # The compiler wrapper name is the Buildroot prefix, not GCC's target triple.
@@ -156,7 +181,8 @@ timeout 20 env -u BANANA_DRM_LEASE_FD LD_BIND_NOW=1 SDL_AUDIODRIVER=dummy SDL_VI
   > "$scratch/logs/native-refusal.txt" 2>&1
 status=$?
 set -e
-test "$status" -ne 0 && test "$status" -ne 124
+test "$status" -ne 0
+test "$status" -ne 124
 grep -q 'leased top requires one inherited DRM lease' "$scratch/logs/native-refusal.txt"
 ! grep -Eiq 'symbol lookup error|error while loading shared libraries' "$scratch/logs/native-refusal.txt"
 make -C "$out" "${args[@]}" banana-kyuhachi-legal-info 2>&1 | tee "$scratch/logs/legal-info.log"
