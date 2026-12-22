@@ -1,0 +1,7 @@
+# Opt-in Qt SDK extension only. Layer after the upstream private Wayland QA
+# fragment; never add this to the shipped board defconfig.
+BR2_PACKAGE_QT6BASE_CONCURRENT=y
+BR2_PACKAGE_QT6BASE_DBUS=y
+BR2_PACKAGE_QT6MULTIMEDIA=y
+BR2_PACKAGE_QT6MULTIMEDIA_ALSA=y
+BR2_PACKAGE_QT6BASE_VULKAN=y
