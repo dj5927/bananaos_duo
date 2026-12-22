@@ -43,7 +43,22 @@ docker run --rm --user "$(id -u):$(id -g)" -e CCACHE_MAXSIZE=2G \
     f="$o/build/fluidsynth-2.4.7"
     grep -F "PROPERTY NO_SYSTEM_FROM_IMPORTED TRUE" "$f/src/CMakeLists.txt"
     cp "$f/src/CMakeFiles/libfluidsynth-OBJ.dir/flags.make" /work/easyrpg-qa/evidence/fluidsynth-flags.make
-    c="$o/host/bin/aarch64-buildroot-linux-gnu-g++"
+    # Use the compiler wrappers CMake actually recorded after this cross-build.
+    # GNU target triple/sysroot name != the Buildroot external wrapper filename.
+    declared_compiler() {
+      wrapper=$(grep -h "^set(CMAKE_${1}_COMPILER " "$f"/CMakeFiles/*/"CMake${1}Compiler.cmake" | cut -d\" -f2)
+      case "$wrapper" in "$o/host/bin/"*) ;; *) return 84 ;; esac
+      name=${wrapper##*/}
+      case "$name" in ""|*[!a-zA-Z0-9_.+-]*) return 84 ;; esac
+      test "$wrapper" = "$o/host/bin/$name" && test -x "$wrapper" || return 84
+      case "$("$wrapper" -dumpmachine)" in aarch64*-linux*) ;; *) return 84 ;; esac
+      printf "%s\n" "$wrapper"
+    }
+    cc=$(declared_compiler C)
+    c=$(declared_compiler CXX)
+    printf "%s\n" "${cc##*/}" > /work/easyrpg-qa/evidence/target-cc-name
+    { printf "%s\n" "C=${cc##*/}" "CXX=${c##*/}"; "$c" -dumpmachine; "$c" -dumpfullversion; } \
+      | tee /work/easyrpg-qa/evidence/compiler-identity.txt
     root=$("$c" -print-sysroot)
     test -f "$root/usr/include/stdlib.h"
     if grep -F -- "-isystem $root/usr/include " /work/easyrpg-qa/evidence/fluidsynth-flags.make; then exit 83; fi
@@ -69,6 +84,7 @@ import json, pathlib, sys
 d=pathlib.Path(sys.argv[1]); p=d/'inventory.json'; r=json.loads(p.read_text())
 e=(d/'replay.log').read_text().splitlines()
 assert e==['PASS 2000 disabled legacy and quit','PASS 2000 armed pause/resume and quit','PASS 2003 armed pause/resume and quit','PASS exact wrapper reset and quit']
+r['compilerIdentity']=(d/'evidence/compiler-identity.txt').read_text().splitlines()
 r['fluidsynthTargetProof']=(d/'evidence/fluidsynth.sha256').read_text().splitlines()
 r['qemu']=e; r['actualHardware']=False; r['factoryImageBuilt']=False; r['publication']=False
 (d/'receipt.json').write_text(json.dumps(r,sort_keys=True,indent=2)+'\n')

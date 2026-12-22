@@ -4,7 +4,12 @@ qa="$(realpath "$1")"; R="$qa/arm/target"
 P="$R/usr/lib/banana/duolite-easyrpg/easyrpg/easyrpg-player"
 SDL="$R/usr/lib/banana/duolite-easyrpg/common/lib"
 Q="$(command -v qemu-aarch64)"; T="$qa/evidence"; S="$PWD/build/source/system/rootfs/usr/libexec/banana"
-tgt="$qa/arm/host/bin/aarch64-buildroot-linux-gnu-gcc"; test -x "$tgt"
+# Compiler selected by CMake in the container; use its relocated wrapper on host.
+IFS= read -r cc_name < "$qa/evidence/target-cc-name"
+case "$cc_name" in ""|*[!a-zA-Z0-9_.+-]*) exit 84 ;; esac
+tgt="$qa/arm/host/bin/$cc_name"
+test -x "$tgt"
+case "$("$tgt" -dumpmachine)" in aarch64*-linux*) ;; *) exit 84 ;; esac
 test "$(sha256sum "$P" | cut -d' ' -f1)" = "$(python3 -c 'import sys,json;print(json.load(open(sys.argv[1]))["paths"]["usr/lib/banana/duolite-easyrpg/easyrpg/easyrpg-player"])' "$qa/inventory.json")"
 game=4bbedb73492c80b79d8290e0b06ea86875b0bdc8
 curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 300 --max-filesize 60000000 \
