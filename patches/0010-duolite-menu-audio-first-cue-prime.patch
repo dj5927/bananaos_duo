@@ -62,7 +62,7 @@
 -		auto closeDev = [&] { if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); pcm = nullptr; } };
 +		bool warmOnly = false, markFirst = false;
 +		std::chrono::steady_clock::time_point warmUntil, firstRequest;
-+		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(1200);
++		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(8000);
 +		auto closeDev = [&] {
 +			if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); pcm = nullptr; }
 +			warmOnly = markFirst = false;

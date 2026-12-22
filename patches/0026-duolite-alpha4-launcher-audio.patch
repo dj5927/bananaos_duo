@@ -1,26 +1,9 @@
---- a/system/rootfs/usr/libexec/banana/run-retroarch
-+++ b/system/rootfs/usr/libexec/banana/run-retroarch
-@@
--    if [ "$selected" = bananafront_duo_test ]; then
-+    # Preserve the user's existing explicit BananaFront choice on Duo Lite.
-+    # Both values still pass through the same limited core and live top-lease checks.
-+    if [ "$selected" = bananafront_duo_test ] || [ "$selected" = bananafront ]; then
-@@
--    elif [ "$selected" = bananafront ]; then
--        echo 'BananaFront: legacy selection is not a Duo opt-in; choose BananaFront (Duo test)' >&2
-     fi
-     exec /usr/libexec/banana/run-retroarch-duolite "$CORE" "$ROM"
---- a/ui/src/sound.cpp
-+++ b/ui/src/sound.cpp
-@@
--		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(1200);
-+		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(8000);
 --- a/ui/src/main.cpp
 +++ b/ui/src/main.cpp
-@@
+@@ -3443,3 +3443,6 @@
  	sound.enabled = settings["sounds"] != "off"; sound.gain = settings["sounds"] == "quiet" ? 0.4f : 1.0f;
-+	// Open the Duo menu PCM before the first directional/launch cue. This keeps
-+	// cold ALSA device setup out of the first input and screen handoff.
++	// Prime the Duo PCM during menu startup, before the first directional/launch cue.
++	// This removes cold ALSA setup from the first input and game screen handoff.
 +	if (duoMenuPrime && sound.enabled) sound.prime();
  	// (a library's cue is a launch animation's: its sound the last before the game, so the device closes once it has played)
  	lib.onCue = [&sound](const std::string& n) { sound.play(n, true); };
