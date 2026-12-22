@@ -1,0 +1,10 @@
+# QA only. Append to a copy of the exact Duo defconfig, never to shipped input.
+BR2_PACKAGE_QT6=y
+BR2_PACKAGE_QT6BASE_GUI=y
+BR2_PACKAGE_QT6BASE_WIDGETS=y
+# BR2_PACKAGE_QT6BASE_XCB is not set
+# BR2_PACKAGE_QT6BASE_EGLFS is not set
+# BR2_PACKAGE_QT6BASE_OPENGL is not set
+# BR2_PACKAGE_QT6BASE_VULKAN is not set
+# BR2_PACKAGE_QT6BASE_SQL is not set
+# BR2_PACKAGE_QT6WAYLAND is not set
