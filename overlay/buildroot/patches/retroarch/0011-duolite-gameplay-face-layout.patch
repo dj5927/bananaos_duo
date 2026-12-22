@@ -1,0 +1,161 @@
+--- /dev/null
++++ b/input/banana_duolite_face_layout.h
+@@ -0,0 +1,56 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#ifndef BANANA_DUOLITE_FACE_LAYOUT_H
++#define BANANA_DUOLITE_FACE_LAYOUT_H
++#include <stdint.h>
++#include <string.h>
++#include <libretro.h>
++
++enum banana_duo_layout { BANANA_DUO_INDIVIDUAL, BANANA_DUO_NINTENDO, BANANA_DUO_XBOX };
++
++static inline enum banana_duo_layout banana_duo_layout(const char *value)
++{
++   if (!value) return BANANA_DUO_INDIVIDUAL;
++   if (strcmp(value, "nintendo") == 0) return BANANA_DUO_NINTENDO;
++   if (strcmp(value, "xbox") == 0) return BANANA_DUO_XBOX;
++   return BANANA_DUO_INDIVIDUAL;
++}
++
++static inline int banana_duo_face_button(unsigned id)
++{
++   switch (id)
++   {
++      case RETRO_DEVICE_ID_JOYPAD_A: return 0;
++      case RETRO_DEVICE_ID_JOYPAD_B: return 1;
++      case RETRO_DEVICE_ID_JOYPAD_X: return 2;
++      case RETRO_DEVICE_ID_JOYPAD_Y: return 3;
++      default: return -1;
++   }
++}
++
++static inline uint16_t banana_duo_face_mask(void)
++{
++   return (1u << RETRO_DEVICE_ID_JOYPAD_A) | (1u << RETRO_DEVICE_ID_JOYPAD_B)
++      | (1u << RETRO_DEVICE_ID_JOYPAD_X) | (1u << RETRO_DEVICE_ID_JOYPAD_Y);
++}
++
++/* Duo's SDL GUID maps printed (A, B, X, Y) to canonical (0, 1, 2, 3).
++ * Libretro IDs are different. Only the Xbox position swaps each pair. */
++static inline unsigned banana_duo_physical_face(enum banana_duo_layout layout, unsigned face)
++{
++   return layout == BANANA_DUO_XBOX ? face ^ 1u : face;
++}
++
++static inline uint16_t banana_duo_replace_faces(uint16_t original, uint8_t physical, enum banana_duo_layout layout)
++{
++   static const unsigned ids[4] = { RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
++      RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y };
++   unsigned i;
++   uint16_t result;
++   if (layout == BANANA_DUO_INDIVIDUAL) return original;
++   result = original & (uint16_t)~banana_duo_face_mask();
++   for (i = 0; i < 4; i++)
++      if (physical & (1u << banana_duo_physical_face(layout, i)))
++         result |= 1u << ids[i];
++   return result;
++}
++#endif
+--- a/input/input_driver.c
++++ b/input/input_driver.c
+@@ -1833,6 +1833,25 @@
+ }
+ 
+ 
++#include "banana_duolite_face_layout.h"
++
++static enum banana_duo_layout banana_duo_game_face_layout;
++static bool banana_duo_builtin_face_pad(const input_device_driver_t *joypad,
++      unsigned port, unsigned joypad_index)
++{
++   const char *name;
++   if (   banana_duo_game_face_layout == BANANA_DUO_INDIVIDUAL
++       || port != 0 || joypad_index >= MAX_USERS || !joypad || !joypad->button
++       || !joypad->name || !joypad->ident || strcmp(joypad->ident, "sdl2") != 0)
++      return false;
++#ifdef HAVE_MENU
++   if (menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE)
++      return false;
++#endif
++   name = joypad->name(joypad_index);
++   return name && strcmp(name, "Retroid Pocket Duo Lite Gamepad") == 0;
++}
++
+ static int16_t input_state_internal(
+       input_driver_state_t *input_st,
+       settings_t *settings,
+@@ -2065,6 +2084,51 @@
+                      }
+                   }
+                }
++            }
++         }
++      }
++
++      /* Forced Duo layouts use the native pad only, for libretro gameplay.
++       * No input bind, menu setting, or persistent remap is rewritten. */
++      if (!input_blocked && device == RETRO_DEVICE_JOYPAD
++          && (bitmask_enabled || banana_duo_face_button(id) >= 0)
++          && banana_duo_builtin_face_pad(joypad, mapped_port, joypad_info.joy_idx))
++      {
++         if (bitmask_enabled)
++         {
++            uint8_t physical = 0;
++            unsigned i;
++            for (i = 0; i < 4; i++)
++               if (joypad->button(joypad_info.joy_idx, (uint16_t)i))
++                  physical |= 1u << i;
++            port_result = (int16_t)banana_duo_replace_faces((uint16_t)port_result,
++                  physical, banana_duo_game_face_layout);
++         }
++         else
++            port_result = joypad->button(joypad_info.joy_idx,
++                  (uint16_t)banana_duo_physical_face(banana_duo_game_face_layout,
++                     (unsigned)banana_duo_face_button(id))) ? 1 : 0;
++         /* Keep non-physical face sources: the on-screen overlay and remote pad. */
++         {
++            static const unsigned ids[4] = { RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B,
++               RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_Y };
++            unsigned i;
++            for (i = 0; i < 4; i++)
++            {
++               bool non_native = false;
++               if (!bitmask_enabled && id != ids[i])
++                  continue;
++#ifdef HAVE_OVERLAY
++               if (input_st->overlay_ptr && (input_st->overlay_ptr->flags & INPUT_OVERLAY_ALIVE)
++                   && BIT256_GET(input_st->overlay_ptr->overlay_state.buttons, ids[i]))
++                  non_native = true;
++#endif
++#ifdef HAVE_NETWORKGAMEPAD
++               if (input_st->remote && INPUT_REMOTE_KEY_PRESSED(input_st, ids[i], mapped_port))
++                  non_native = true;
++#endif
++               if (non_native)
++                  port_result |= bitmask_enabled ? (1u << ids[i]) : 1;
+             }
+          }
+       }
+@@ -4610,6 +4674,7 @@
+ void input_driver_init_joypads(void)
+ {
+    settings_t                   *settings    = config_get_ptr();
++   banana_duo_game_face_layout = banana_duo_layout(getenv("BANANA_DUOLITE_FACE_LAYOUT"));
+    if (!input_driver_st.primary_joypad)
+       input_driver_st.primary_joypad        = input_joypad_init_driver(
+          settings->arrays.input_joypad_driver,
+@@ -6316,6 +6381,13 @@
+                         settings->uints.input_remap_ids[i][j];
+                   unsigned current_button_value =
+                         BIT256_GET_PTR(p_new_state, j);
++
++                  /* A user face->shoulder/axis remap must not fire a second
++                   * action when the forced layout already owns this key.
++                   * Leave on-screen overlay contributions and other keys. */
++                  if (banana_duo_face_button(j) >= 0
++                      && banana_duo_builtin_face_pad(joypad, (unsigned)i, joypad_info[i].joy_idx))
++                     current_button_value = 0;
+ 
+ #ifdef HAVE_OVERLAY
+                   if (poll_overlay && i == 0)

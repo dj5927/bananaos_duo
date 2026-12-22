@@ -2,6 +2,8 @@
 # OS-owned native display and stdin-command setup. User configuration is read,
 # never rewritten; saves/core options remain on the data partition.
 set -eu
+# Never inherit a previous game's input policy in menu or rescue launches.
+unset BANANA_DUOLITE_FACE_LAYOUT
 MENU=0
 case "$1" in
     --menu) MENU=1; CORE=; ROM= ;;
