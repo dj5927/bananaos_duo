@@ -1,0 +1,25 @@
+--- a/standalone/front/peel.c
++++ b/standalone/front/peel.c
+@@ -2429,9 +2429,22 @@
+ }
+ #endif
++#if defined(PEEL_DUOLITE_OFFSCREEN_QA) && defined(PEEL_DUOLITE_DRY_START_QA)
++#error "Select only one Peel diagnostic"
++#endif
++#ifdef PEEL_DUOLITE_OFFSCREEN_QA
++#include "readback.h"
++#endif
+ int main(int argc, char **argv) {
+ #ifdef PEEL_DUOLITE_DRY_START_QA
+     return duo_dry_start(argc,argv);
+ #endif
++#ifdef PEEL_DUOLITE_OFFSCREEN_QA
++    if (argc!=2 || strcmp(argv[1],"--duolite-no-rom-offscreen-smoke")) return 78;
++    FW=PEEL_DUO_W; FH=PEEL_DUO_H;
++    struct peel_rect p[2];
++    for (int s=0;s<2;++s) screen_rect(s,&p[s].x,&p[s].y,&p[s].w,&p[s].h);
++    return peel_duo_offscreen_qatest(p);
++#endif
+     t_start = now();
+     const char *lp = getenv("PEEL_LOG");
+     logf_ = lp ? fopen(lp, "w") : NULL; if (!logf_) logf_ = stderr;
