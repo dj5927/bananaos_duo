@@ -1,6 +1,6 @@
 --- a/system/rootfs/usr/libexec/banana/run-retroarch
 +++ b/system/rootfs/usr/libexec/banana/run-retroarch
-@@ -111,34 +111,50 @@
+@@ -111,34 +111,49 @@
      if [ "$MENU" = 1 ]; then
          exec /usr/libexec/banana/run-retroarch-duolite --menu
      fi
