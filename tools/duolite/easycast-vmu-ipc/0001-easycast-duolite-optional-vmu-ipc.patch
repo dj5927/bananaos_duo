@@ -1,0 +1,147 @@
+diff --git a/source/core/rend/osd.cpp b/source/core/rend/osd.cpp
+index 06f3bb6..ba12232 100644
+--- a/source/core/rend/osd.cpp
++++ b/source/core/rend/osd.cpp
+@@ -17,6 +17,9 @@
+ #include "ui/duo.h"
+ #include "osd.h"
+ #include "stdclass.h"
++#if defined(__linux__) && !defined(__ANDROID__) && !defined(LIBRETRO) && defined(EASYCAST_DUOLITE_VMU_IPC)
++#include "duolite_vmu_ipc.h"
++#endif
+ #ifdef LIBRETRO
+ #include "vmu_xhair.h"
+ #endif
+@@ -32,6 +35,9 @@ void push_vmu_screen(int bus_id, int bus_port, u8* buffer)
+ 		return;
+ 	#ifndef LIBRETRO
+ 	duo::publish(vmu_id, buffer);
++#if defined(__linux__) && !defined(__ANDROID__) && defined(EASYCAST_DUOLITE_VMU_IPC)
++	duo_vmu_ipc::writer().submit(bus_id, bus_port, buffer);
++#endif
+ #endif
+ 	u32 *p = &vmu_lcd_data[vmu_id][0];
+ 	for (int i = 0; i < (int)std::size(vmu_lcd_data[vmu_id]); i++, buffer++)
+diff --git a/source/core/rend/duolite_vmu_ipc.h b/source/core/rend/duolite_vmu_ipc.h
+new file mode 100644
+index 0000000..b3fef50
+--- /dev/null
++++ b/source/core/rend/duolite_vmu_ipc.h
+@@ -0,0 +1,117 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++// Linux-only optional transport to the existing BananaUI lower VMU reader.
++#pragma once
++#include <array>
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <cstdint>
++#include <mutex>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++namespace duo_vmu_ipc {
++constexpr unsigned width = 48, height = 32;
++using Packet = std::array<unsigned char, 1+width*height>;
++
++inline bool encode(const unsigned char *rawBottomFirst, Packet &out) {
++    if (!rawBottomFirst) return false;
++    Packet next{};
++    next[0] = 1;
++    for (unsigned y=0; y<height; ++y) {
++        for (unsigned x=0; x<width; ++x) {
++            const unsigned char pixel = rawBottomFirst[(height-1-y)*width+x];
++            if (pixel!=0 && pixel!=255) return false;
++            next[1+y*width+x] = pixel == 0; // black source -> BananaUI ink
++        }
++    }
++    out = next;
++    return true;
++}
++
++class Writer {
++public:
++    Writer() = default;
++    Writer(const Writer&) = delete;
++    Writer& operator=(const Writer&) = delete;
++    ~Writer() { disarm(); }
++
++    // Called only by a *qualified* top-lease presenter, from an owner's
++    // explicit, out-of-band handoff. Never inspect environment or open /run.
++    // dir is borrowed and expected to be the UI's trusted output directory.
++    // session is the PID/token allotted to this launch by BananaUI.
++    bool arm(int dir, unsigned session) {
++        std::lock_guard<std::mutex> lock(mu_);
++        if (fd_>=0 || dir<3 || !session) return false;
++        struct stat st{};
++        if (fstat(dir,&st) || !S_ISDIR(st.st_mode) ||
++            st.st_uid!=geteuid() || (st.st_mode & (S_IWGRP|S_IWOTH))) return false;
++        std::snprintf(name_,sizeof(name_),"easycast-vmu-%u",session);
++        // A stale/aliased target is a launcher bug, not a writable slot.
++        if (fstatat(dir,name_,&st,AT_SYMLINK_NOFOLLOW)==0 || errno!=ENOENT) return false;
++        fd_ = fcntl(dir,F_DUPFD_CLOEXEC,3);
++        return fd_>=0;
++    }
++
++    void disarm() {
++        std::lock_guard<std::mutex> lock(mu_);
++        if (fd_>=0) close(fd_);
++        // The display owner removes its named frame after the child returns.
++        // Never delete what may now belong to a different launch.
++        fd_=-1;
++        has_=false;
++        dirty_=false;
++    }
++
++    // Guest callback: keep only the latest A1 frame; no file I/O on Maple.
++    void submit(int bus, int slot, const unsigned char *raw) {
++        if (bus || slot || !raw) return;
++        std::lock_guard<std::mutex> lock(mu_);
++        if (fd_<0) return;
++        Packet p;
++        if (encode(raw,p) && (!has_ || p!=packet_)) {
++            packet_=p;
++            has_=true;
++            dirty_=true;
++        }
++    }
++
++    // Called by the future presentation owner no more than 20x/s.
++    // Returns true only when a complete new packet has atomically replaced
++    // the name; there is no synchronous filesystem flush on tmpfs.
++    bool publish() {
++        std::lock_guard<std::mutex> lock(mu_);
++        if (fd_<0 || !dirty_) return false;
++        char tmp[96];
++        std::snprintf(tmp,sizeof(tmp),".%s.%ld.%llu.new",name_,(long)getpid(),
++                      (unsigned long long)(++serial_));
++        const int f = openat(fd_,tmp,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW,0600);
++        if (f<0) return false;
++        std::size_t done=0;
++        while (done<packet_.size()) {
++            const ssize_t n=write(f,packet_.data()+done,packet_.size()-done);
++            if (n<0 && errno==EINTR) continue;
++            if (n<=0) break;
++            done+=static_cast<std::size_t>(n);
++        }
++        const int closed=close(f);
++        if (!closed && done==packet_.size() && renameat(fd_,tmp,fd_,name_)==0) {
++            dirty_=false;
++            return true;
++        }
++        unlinkat(fd_,tmp,0);
++        return false;
++    }
++
++private:
++    std::mutex mu_;
++    int fd_=-1;
++    char name_[32]{};
++    std::uint64_t serial_=0;
++    bool has_=false, dirty_=false;
++    Packet packet_{};
++};
++
++inline Writer &writer() { static Writer transport; return transport; }
++} // namespace duo_vmu_ipc
