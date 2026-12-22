@@ -206,7 +206,7 @@ print('Packaged native init, networking, logs, executables and power defaults pa
 
 # Every native system's default emulator must actually be shipped.
 for core in ['gpsp','mgba','gambatte','fceumm','banananes','snes9x','picodrive','vice_x64sc','fuse','pcsx_rearmed','mupen64plus_next','fake08',
-             'citra','ppsspp','flycast','genesis_plus_gx','mame2003_plus','cap32','dolphin']:
+             'citra','ppsspp','flycast','genesis_plus_gx','mame2003_plus','fbneo','cap32','dolphin']:
     blob = cat('usr/lib/libretro/' + core + '_libretro.so')
     assert blob[:4] == b'\x7fELF' and int.from_bytes(blob[18:20], 'little') == 183, core
 print('Native ARM64 emulator cores present')
@@ -215,7 +215,7 @@ import configparser
 systems = configparser.ConfigParser(interpolation=None)
 systems.read_string(cat('etc/banana/systems.conf').decode())
 for system, core in [('3ds','citra'), ('psp','ppsspp'), ('dreamcast','flycast'),
-                     ('mastersystem','genesis_plus_gx'), ('mame','mame2003_plus'),
+                     ('mastersystem','genesis_plus_gx'), ('mame','mame2003_plus'), ('fbneo','fbneo'),
                      ('amstradcpc','cap32'), ('wii','dolphin')]:
     assert systems[system]['always'].strip() == 'yes', system
     assert systems[system]['run'].strip() == '/usr/libexec/banana/run-retroarch ' + core + ' %ROM%', system
@@ -229,7 +229,11 @@ listing = command('unsquashfs', '-l', squash)
 for test_rom in [b'2048-port-3ds.3dsx', b'EBOOT.PBP', b'gravity-wave.cdi',
                  b'2048sanqui.sms', b'gridlee.zip', b'tv2024.dsk', b'tetwiis.dol']:
     assert test_rom not in listing, test_rom
-print('Seven new systems visible without ROMs; official emulator assets present; test ROMs excluded')
+for asset in ('usr/share/licenses/fbneo/license.txt', 'usr/share/licenses/fbneo/LICENSE.md',
+              'usr/share/banana/fbneo/hiscore.dat'):
+    assert cat(asset), asset
+assert b'robby.zip' not in listing, 'FBNeo QA ROM must not ship'
+print('Eight systems visible without ROMs; required emulator assets present; test ROMs excluded')
 
 assert cat('usr/share/libretro/autoconfig/sdl2/retroid-duolite.cfg') == (source/'buildroot/board/duolite/retroid-sdl2.cfg').read_bytes()
 assert b'BANANA_NATIVE_MENU_ROTATION' in cat('usr/libexec/banana/retroarch.real')

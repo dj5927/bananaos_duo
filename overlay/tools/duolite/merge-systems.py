@@ -8,7 +8,7 @@ from pathlib import Path
 # These are deliberately not boot/compatibility claims for the donor runtimes.
 # Substituting an unqualified RG DS runner must never make a Duo tile look playable.
 HOLD = {
-    "saturn", "fbneo", "easyrpg", "mkxp", "easycast033",
+    "saturn", "easyrpg", "mkxp", "easycast033",
     "n3ds", "3ds_native", "scummvm",
 }
 BOARD_REPLACEMENTS = {"psp", "dreamcast"}
@@ -44,6 +44,9 @@ def registry(common, board, target=None):
     # integration image, preserving its ID and the user's card configuration.
     active = {k: overrides.get(k, v) for k, v in sections.items() if k not in HOLD}
     active.update((k, v) for k, v in overrides.items() if k not in active)
+    # Restore the exact donor FBNeo route without introducing a second Neo Geo/CPS shelf.
+    if "fbneo" in active:
+        active["fbneo"] = [*active["fbneo"], "always = yes"]
     if target is not None:
         for key, lines in active.items():
             runners = [m.group(1) for ln in lines if (m := re.match(r"^\s*run\s*=\s*(.*)$", ln))]

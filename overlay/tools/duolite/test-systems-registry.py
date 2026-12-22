@@ -25,6 +25,8 @@ class Systems(unittest.TestCase):
         self.assertEqual(set(sections) & MOD.HOLD, set())
         for key, core in (("psp", "ppsspp"), ("dreamcast", "flycast"), ("3ds", "citra")):
             self.assertIn(f"run = /usr/libexec/banana/run-retroarch {core} %ROM%", sections[key])
+        self.assertIn("always = yes", sections["fbneo"])
+        self.assertIn("run = /usr/libexec/banana/run-retroarch fbneo %ROM%", sections["fbneo"])
         for key in ("peeldisplay", "retroarch", "ports", "storeapps", "nds", "dos", "pc98", "pcengine", "pcenginecd", "wonderswan", "msx", "ngp"):
             self.assertIn(key, sections)
 

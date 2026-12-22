@@ -15,4 +15,6 @@ This repository is a port layer over [JorreFog/BananaLinux](https://github.com/J
 | BananaDS | Upstream package pin plus `tools/duolite/patches` in the prepared tree | GPL-3.0 and its dependencies' licenses |
 | RetroArch and added cores | Pinned upstream package recipes plus port packages | GPL for RetroArch/Citra/PPSSPP/Flycast/Dolphin/Caprice32; Genesis Plus GX and MAME 2003-Plus retain their original noncommercial licenses |
 
+| FBNeo low-spec | [aleksei74/FBNeo at 1d99fb5f](https://github.com/aleksei74/FBNeo/tree/1d99fb5f265549ca4b90a820808a2df6e69d70e8), using the exact hash-pinned donor Buildroot recipe | Original FBNeo non-commercial license; both notices installed; exact source retained by Buildroot legal-info |
+
 Release source archives include the prepared OS source, port patches, Buildroot and its collected source archives and license manifests. Package recipes record the exact downloaded revisions. Local-source packages are included through the prepared tree, in addition to Buildroot's legal-info archive. No homebrew test binaries or commercial games are distributed with the firmware.
