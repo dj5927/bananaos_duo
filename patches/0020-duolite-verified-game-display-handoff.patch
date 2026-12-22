@@ -1,0 +1,467 @@
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -518,6 +518,13 @@
+ 		return r == 0 ? "" : std::string("setting the table: ") + strerror(e);
+ 	}
+ 
++    bool Display::verifiedDuoTopLeaseProfile() const
++    {
++        return fd >= 0 && masterAtOpen && leased == 0 && !duoLeased && singleLessee &&
++            p[0].connName == "DSI-1" && p[1].connName == "DP-1" && p[0].rotation == 270 &&
++            p[1].rotation == 0 && p[0].crtc && p[1].crtc && p[0].crtc != p[1].crtc;
++    }
++
+     void Display::originalMenu(bool on)
+     {
+         // No original menu may inherit a Home cookie or enter mid-return.
+@@ -548,10 +555,10 @@
+         originalPanel = Panel();
+     }
+ 
+-    bool Display::reclaimAfterOriginalMenu()
++    bool Display::reclaimAfterOriginalMenu(uint32_t retainedFb, bool guestOwned)
+     {
+         if (fd < 0 || leased != 0 || duoLeased || menuOwnsLeased || flipPending() || homeActive || originalReturnPending ||
+-            rpgFd >= 0 || !singleLessee || !isolatedOriginalPresented ||
++            rpgFd >= 0 || !singleLessee || (!retainedFb && !isolatedOriginalPresented) ||
+             drmIsMaster(fd) != 1)
+             return false;
+         // The launcher is reaped, but only the kernel can confirm that a
+@@ -564,8 +571,18 @@
+         drmFree(roster);
+         if (!released)
+             return false;
++        if (retainedFb) {
++            drmModeCrtcPtr now = drmModeGetCrtc(fd, p[0].crtc);
++            const bool unchanged = now && now->buffer_id == retainedFb;
++            if (now) drmModeFreeCrtc(now);
++            if (!unchanged) return false;
++            const bool isShadow = isolatedOriginalPresented &&
++                (retainedFb == originalPanel.buf[0].fb || retainedFb == originalPanel.buf[1].fb);
++            const bool isOldMenu = retainedFb == p[0].buf[0].fb || retainedFb == p[0].buf[1].fb;
++            if (isOldMenu || guestOwned == isShadow) return false;
++        }
++        resetOriginalReturn();
+         originalReturnPending = true;
+-        originalReturnSubmitted = 0;
+         for (unsigned s=0;s<2;++s) {
+             p[s].missed[0] = p[s].missed[1] = Damage{0,0,canvasW[s],H};
+             p[s].transformedValid[0] = p[s].transformedValid[1] = false;
+@@ -579,23 +596,30 @@
+ 
+     bool Display::finishOriginalReturn()
+     {
+-        if (!originalReturnPending || originalReturnSubmitted != 3u || flipPending() ||
++        if (!originalReturnPending || originalReturnSubmitted != 3u || originalReturnAcknowledged != 3u || flipPending() ||
+             homeActive || leased >= 0 || duoLeased || menuOwnsLeased)
+             return false;
+         discardOriginalMenuBuffers();
+-        originalReturnPending = false;
+-        originalReturnSubmitted = 0;
++        resetOriginalReturn();
+         isolateOriginalMenu = isolatedOriginalPresented = false;
+         return true;
+     }
+ 
++    void Display::resetOriginalReturn()
++    {
++        originalReturnPending = originalReturnAttempted = false;
++        originalReturnSubmitted = originalReturnAcknowledged = 0;
++        originalReturnTicket[0] = originalReturnTicket[1] = 0;
++        // The sequence stays unique across multiple sessions on this Display.
++    }
++
+ 	void Display::close()
+ 	{
+ 		duoTrace.reset();
+ 		rpgMenuClose();
+ 		if (fd < 0) return;
+         const bool drained = leaveHome(true);
+-        if (!drained || isolatedOriginalPresented) {
++        if (!drained || flipPending() || lightWaiting || isolatedOriginalPresented) {
+             // Revoke ownership before unmapping a queued Home BO or a shadow
+             // F buffer that may still be active on a failed return.
+             ::close(fd);
+@@ -604,8 +628,9 @@
+             homeActive = false;
+         }
+         discardOriginalMenuBuffers();
+-        isolateOriginalMenu = isolatedOriginalPresented = originalReturnPending = false;
+-        singleLessee = originalReturnSubmitted = 0;
++        isolateOriginalMenu = isolatedOriginalPresented = false;
++        resetOriginalReturn();
++        singleLessee = 0;
+         for (auto& pn : p) { freeBuf(pn.buf[0]); freeBuf(pn.buf[1]); }
+ 		if (fd >= 0) ::close(fd);	// (a lease ends with its lessor's master)
+ 		fd = -1;
+@@ -743,7 +768,10 @@
+         const bool returning = originalReturnPending;
+         const bool original = menuOwnsLeased && isolateOriginalMenu && leased == 0 &&
+             originalPanel.buf[0].fb && originalPanel.buf[1].fb;
+-        if (returning) originalReturnSubmitted = 0;
++        if (returning) {
++            if (originalReturnAttempted || originalReturnSequence >= (UINTPTR_MAX >> 3) - 1) return false;
++            originalReturnAttempted = true;
++        }
+ 		for (int s = 0; s < 2; s++)
+ 		{
+ 			if (panelLeased(s) || (original && s != 0)) continue;
+@@ -759,7 +787,11 @@
+             copyPanel(s,pn,back,screens[s],d,homeDamageTrial);
+             const Buf& bf=pn.buf[back];
+ 			pn.missed[pn.front].add(dmg[s]);	// the buffer going hidden misses this frame (and a repaint asked for: colours)
+-			if (drmModePageFlip(fd, p[s].crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
++            // Retained return requires the first fresh frame on each CRTC. Use separate non-recycled
++            // cookies (low bits 3, versus Home scheduler's 1/2), never generic legacy pending.
++            const uintptr_t token = returning ? (++originalReturnSequence << 3) | (uintptr_t(s) << 2) | 3u : 0;
++            void* cookie = returning ? reinterpret_cast<void*>(token) : static_cast<void*>(&pending);
++			if (drmModePageFlip(fd, p[s].crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, cookie) == 0)
+ 			{
+ 				duoTrace.submit(s);
+ 				pending++;
+@@ -767,7 +799,10 @@
+ 				any = true;
+ 				submitted = true;
+                 if (original) isolatedOriginalPresented = true;
+-                if (returning) originalReturnSubmitted |= 1u<<s;
++                if (returning) {
++                    originalReturnTicket[s] = token;
++                    originalReturnSubmitted |= 1u<<s;
++                }
+ 			}
+             else if (returning)
+             {
+@@ -824,6 +859,7 @@
+             Display* owner=dispatch;
+             if(!owner || owner->fd!=fd) return;
+             if (data==&owner->pending || data==&owner->lightWaiting) {
++                if (data == &owner->pending && owner->originalReturnPending) return;
+                 if (owner->duoTrace.enabled && data == &owner->pending) {
+                     if (crtc) {
+                         for (unsigned s = 0; s < 2; ++s) {
+@@ -841,6 +877,16 @@
+                 return;
+             }
+             const uint64_t cookie=reinterpret_cast<uintptr_t>(data);
++            if ((cookie&3u) == 3u) {
++                const unsigned panel = (cookie >> 2) & 1u;
++                if (owner->originalReturnPending && owner->originalReturnTicket[panel] == cookie &&
++                    (!crtc || crtc == owner->p[panel].crtc)) {
++                    owner->originalReturnTicket[panel] = 0;
++                    owner->originalReturnAcknowledged |= 1u<<panel;
++                    flipDone(fd,0,0,0,&owner->pending);
++                }
++                return;
++            }
+             const unsigned lane=(cookie&3u)-1u;
+             if (owner->homeActive && lane<2 && (!crtc || crtc==owner->p[lane].crtc) &&
+                 owner->homeFlip.completed(lane,cookie) && owner->duoTrace.enabled)
+@@ -897,7 +943,7 @@
+ 
+ 	int Display::lease(int s)
+ 	{
+-		if (fd < 0 || s < 0 || s > 1 || originalReturnPending || !leaveHome(true)) return -1;
++		if (fd < 0 || s < 0 || s > 1 || originalReturnPending || !leaveHome(true) || pending || lightWaiting) return -1;
+ 		uint32_t plane = primaryPlane(fd, p[s].crtc);
+ 		if (!plane) return -1;
+ 		// both screens corrected: the colour table to the game's screen before it is leased (the game draws there
+@@ -922,7 +968,7 @@
+ 
+ 	int Display::leaseEasyPspDuo()
+ 	{
+-		if (originalReturnPending || !leaveHome(true)) return -1;
++		if (originalReturnPending || !leaveHome(true) || pending || lightWaiting) return -1;
+ 		if (p[0].rotation || p[1].rotation || p[0].width != p[1].width || p[0].height != p[1].height) return -1;
+ 		if (fd<0 || leased>=0 || !p[0].conn || !p[1].conn || !p[0].crtc || !p[1].crtc ||
+ 		    p[0].conn==p[1].conn || p[0].crtc==p[1].crtc) return -1;
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -80,9 +80,10 @@
+ 		int leasedScreen() const { return leased; }
+         // Only while the leased renderer is paused and stopped by the OS host.
+         void originalMenu(bool on);
++        bool verifiedDuoTopLeaseProfile() const;
+         void trialIsolateOriginalMenu(bool on) { isolateOriginalMenu = on; }
+         bool originalFrameWasIsolated() const { return isolatedOriginalPresented; }
+-        bool reclaimAfterOriginalMenu();
++        bool reclaimAfterOriginalMenu(uint32_t retainedFb = 0, bool guestOwned = false);
+         bool finishOriginalReturn(); // only after both fresh legacy flips have latched
+ 
+ 		// the display controller's interrupt storm (VOP2 POST_BUF_EMPTY, a panel's scanout underflowing ~100k times a
+@@ -118,8 +119,11 @@
+ 		Panel p[2];
+         Panel originalPanel;
+         bool isolateOriginalMenu = false, isolatedOriginalPresented = false;
+-        bool originalReturnPending = false;
+-        unsigned originalReturnSubmitted = 0;
++        bool originalReturnPending = false, originalReturnAttempted = false;
++        unsigned originalReturnSubmitted = 0, originalReturnAcknowledged = 0;
++        uintptr_t originalReturnSequence = 0;
++        uintptr_t originalReturnTicket[2] = {};
++        void resetOriginalReturn();
+         uint32_t singleLessee = 0;
+         void discardOriginalMenuBuffers();
+ 		bool duoLeased=false;
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -2710,24 +2710,27 @@
+ // wait with the flips still pending, and nothing read their event after that: present() refused every later frame
+ // ("a flip still pending") and the panels kept one picture until the menu's loop took over (the first boot's arrival
+ // "froze", 2026-10-27). Now the wait goes on after EINTR, and a frame still waits for an earlier flip before it goes.
+-static void waitFlips(Display& disp, int sig)
++static bool waitFlips(Display& disp, int sig)
+ {
+ 	const double until = nowMs() + 250;	// (a flip event never comes: not waited on for good)
+-	while (disp.flipPending() && nowMs() < until)
++	while (disp.flipPending())
+ 	{
++		const double remaining = until - nowMs();
++		if (!disp.isOpen() || remaining <= 0) return false;
+ 		pollfd p[2] = { { disp.pollFd(), POLLIN, 0 }, { sig, POLLIN, 0 } };
+-		int r = poll(p, sig >= 0 ? 2 : 1, 100);
++		int r = poll(p, sig >= 0 ? 2 : 1, std::max(1, (int)std::ceil(remaining)));
+ 		if (r < 0 && errno == EINTR) continue;
+-		if (r <= 0 || (sig >= 0 && (p[1].revents & POLLIN))) return;
++		if (r <= 0 || (sig >= 0 && (p[1].revents & POLLIN))) return false;
+ 		if (p[0].revents & POLLIN) disp.handleEvents();
++		if (disp.flipPending() && (p[0].revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
+ 	}
++	return true;
+ }
+ static void showFrame(Display& disp, SoftBackend& be, int sig)
+ {
+-	if (disp.flipPending()) waitFlips(disp, sig);
++	if (!waitFlips(disp, sig)) { ++gUnsent; return; }
+ 	const uint32_t* scr[2] = { be.pixels(0), be.pixels(1) };
+ 	Damage dmg[2] = { be.takeDamage(0), be.takeDamage(1) };
+-	if (disp.flipPending()) gUnsent++;
+ 	if (!disp.present(scr, dmg)) return;
+ 	waitFlips(disp, sig);
+ }
+@@ -4631,8 +4634,14 @@
+ 
+ 	auto runGameOnce = [&](int game,bool forcePortSingle, const char* pspTool = nullptr)
+ 	{
+-        if (duoHomeIndependent && !disp.leaveHome(true)) {
+-            logf("launch deferred: independent Home scanout is still queued");
++        if (duoHomePartialCopy && disp.isOpen() &&
++            ((duoHomeIndependent && !disp.leaveHome(true)) || !waitFlips(disp, -1))) {
++            logf("launch deferred: a previous Duo display flip is still queued");
++            std::lock_guard<std::mutex> l(worker.uiLock);
++            if (!pspTool) {
++                ui->setLibrary(lib.currentShelf(), game);
++                unlink("/run/banana/resume-once");
++            }
+             dirty=true;
+             return false;
+         }
+@@ -5039,7 +5048,16 @@
+ 			gameLogFd = ::open(gameLog.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+ 		}
+ 		if (gameLogFd < 0) logf("game log: %s: the launcher's words stay in the menu's log only", strerror(errno));
++        const bool isolateGameMenu = duoBoard && panel && gameScreen == 0 &&
++            !disp.easyPspDuoLeased() && run.find("run-retroarch") != std::string::npos &&
++            !nativeRpg && !nativePort && !nativeEasy && !nativeScumm && !nativeKyuhachi &&
++            disp.verifiedDuoTopLeaseProfile() &&
++            getConfValue(o.data + "/settings.conf", "duo_game_handoff", "on") != "off";
++        int displayReturn[2] = {-1, -1};
++        if (isolateGameMenu && socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, displayReturn) != 0)
++            logf("game display handoff: cannot create receipt socket; using supported fallback");
+ 		pid_t pid = fork();
++        if (pid != 0 && displayReturn[1] >= 0) ::close(displayReturn[1]);
+ 		if (pid != 0 && mkxpText[1]>=0) ::close(mkxpText[1]);
+ 		if (pid<0 && mkxpTextWrite>=0) { ::close(mkxpTextWrite); mkxpTextWrite=-1; }
+ 		// The parent lets go of its copy of the lease right away, whether the fork worked or not: the child has its own
+@@ -5058,6 +5076,18 @@
+ 		if (pid > 0) logf("game start: the menu let go in %.0f ms (the sound device %.0f ms)", start - letGo, soundMs);
+ 		if (pid == 0)
+ 		{
++            unsetenv("BANANA_DUO_FINAL_FRAME_FD");
++            if (displayReturn[0] >= 0) ::close(displayReturn[0]);
++            if (displayReturn[1] >= 0) {
++                // Wrappers reserve fd 3/4. Use a high descriptor designated only for this child.
++                const int frameAckFd = fcntl(displayReturn[1], F_DUPFD_CLOEXEC, 64);
++                ::close(displayReturn[1]);
++                if (frameAckFd >= 0) {
++                    if (fcntl(frameAckFd, F_SETFD, 0) == 0)
++                        setenv("BANANA_DUO_FINAL_FRAME_FD", std::to_string(frameAckFd).c_str(), 1);
++                    else ::close(frameAckFd);
++                }
++            }
+ 			setsid();
+ 			signal(SIGPIPE, SIG_DFL);
+ 			sigset_t none;
+@@ -5140,10 +5170,6 @@
+ 			_exit(127);
+ 		}
+         bool keepGameDisplay = false, panelReaped = false;
+-        const bool isolateGameMenu = duoBoard && panel && gameScreen == 0 &&
+-            !disp.easyPspDuoLeased() && run.find("run-retroarch") != std::string::npos &&
+-            !nativeRpg && !nativePort && !nativeEasy && !nativeScumm && !nativeKyuhachi &&
+-            access("/run/banana/duo-fmenu-return-trial", F_OK) == 0;
+ 		int status = 0;
+ 		if (pid > 0)
+ 		{
+@@ -5223,6 +5249,18 @@
+ 			compLink.close();
+ 		}
+ 		const double ended = nowMs();
++        // Exactly one typed frame receipt from this launch's isolated socket. No files/old log lines.
++        uint32_t retainedFb = 0;
++        bool guestOwned = false;
++        if (displayReturn[0] >= 0) {
++            uint32_t ack[3] = {};
++            const ssize_t n = recv(displayReturn[0], ack, sizeof ack, MSG_DONTWAIT | MSG_TRUNC);
++            ::close(displayReturn[0]);
++            if (n == sizeof ack && ack[0] == 0x31464244u && ack[1] && ack[2] <= 1) {
++                retainedFb = ack[1];
++                guestOwned = ack[2] != 0;
++            }
++        }
+ 		if (panel || nativePort || nativeEasy)
+ 		{
+ 			{
+@@ -5246,11 +5284,13 @@
+ 			gameComp.close();
+ 			input.close();
+             if (isolateGameMenu && panelReaped && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+-                disp.originalFrameWasIsolated()) {
+-                waitFlips(disp, -1);
+-                keepGameDisplay = disp.reclaimAfterOriginalMenu();
+-                logf("F menu return: %s", keepGameDisplay ? "lower panel kept scanning" :
+-                     "old lease or flip not confirmed; using legacy reset");
++                (retainedFb || disp.originalFrameWasIsolated())) {
++                if (waitFlips(disp, -1))
++                    keepGameDisplay = disp.reclaimAfterOriginalMenu(retainedFb, guestOwned);
++                logf("Duo game display return: %s", keepGameDisplay ?
++                     (retainedFb ? (guestOwned ? "confirmed final game framebuffer" : "confirmed current F overlay") :
++                     "F buffer fallback, no final-frame receipt") :
++                     "old lease or current framebuffer not confirmed; using legacy reset");
+             }
+             if (!keepGameDisplay) disp.close();
+ 		}
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -662,6 +662,11 @@
+ 			if (board_() == "duolite")
+ 				add(TO, "picture", "Home display optimization", "Copy only changed areas in Home and game lists. Turn off if you see display glitches.", menu, "duo_home_copy",
+ 				    { "On", "Off" }, { "on", "off" });
++#ifdef BANANA_DUOLITE_BUILD
++			if (board_() == "duolite")
++				add(TO, "picture", "Game display handoff", "Retain a verified game frame until the menu has redrawn both screens. Turn off for the old display reset.", menu, "duo_game_handoff",
++					{ "On", "Off" }, { "on", "off" });
++#endif
+ 			add(TO, "picture", "Reset theme options", "The accent, its text, the game pictures and motion as they first were. Press A twice.",
+ 				"", "theme_reset", { "" }, { "" }, Item::ACTION);
+ 		}
+--- a/ui/src/settings_defaults.cpp
++++ b/ui/src/settings_defaults.cpp
+@@ -70,6 +70,7 @@
+ 			{ "theme", "dark", TEXT, nullptr, 0, 0 },
+ 			{ "motion", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "duo_home_copy", "on", ENUM, ON_OFF, 0, 0 },
++			{ "duo_game_handoff", "on", ENUM, ON_OFF, 0, 0 },
+ 			{ "ds_cart_art", "box", ENUM, DS_CART_ART, 0, 0 },
+ 			{ "homesync_games", "all", ENUM, ALL_CHOSEN, 0, 0 },
+ 			{ "sounds", "on", ENUM, SOUNDS, 0, 0 },
+--- a/ui/tests/duolite-home-fmenu-combined-test.cpp
++++ b/ui/tests/duolite-home-fmenu-combined-test.cpp
+@@ -19,6 +19,12 @@
+ static std::vector<Event> queued,events;
+ static int modesets=0, masters=0,errorCrtc=0,errorCode=0, leaseCalls=0, rmCalls=0;
+ static bool leaseAlive=false;
++static uint32_t currentFb[2] = {};
++extern "C" drmModeCrtcPtr drmModeGetCrtc(int,uint32_t crtc) {
++    if (crtc!=11 && crtc!=12) return nullptr;
++    auto *r=static_cast<drmModeCrtcPtr>(calloc(1,sizeof(drmModeCrtc)));
++    r->buffer_id=currentFb[crtc-11]; return r;
++}
+ extern "C" int drmIsMaster(int) { return 1; }
+ extern "C" drmModeResPtr drmModeGetResources(int) {
+     auto* q=static_cast<drmModeResPtr>(calloc(1,sizeof(drmModeRes)+2*sizeof(uint32_t)));
+@@ -81,7 +87,7 @@
+ static void emit(Display& d, int which) {
+     const uint32_t crtc=d.p[which].crtc;
+     for(auto i=queued.begin();i!=queued.end();++i) if(i->crtc==crtc) {
+-        events.push_back(*i);queued.erase(i);d.handleEvents();return;
++        currentFb[which]=i->fb; events.push_back(*i);queued.erase(i);d.handleEvents();return;
+     }
+     assert(false);
+ }
+@@ -100,7 +106,7 @@
+     d.W=2;d.H=2;
+     for(unsigned s=0;s<2;++s) {
+         d.canvasW[s]=2; d.p[s].crtc=11+s; d.p[s].conn=21+s;
+-        d.p[s].width=2;d.p[s].height=2;d.p[s].rotation=s?0:270;
++        d.p[s].width=2;d.p[s].height=2;d.p[s].rotation=s?0:270; d.p[s].connName = s ? "DP-1" : "DSI-1";
+         for(unsigned b=0;b<2;++b) {
+             auto& x=d.p[s].buf[b];x.fb=30+s*2+b;x.pitch=8;x.size=16;
+             x.map=(uint8_t*)mmap(nullptr,x.size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+@@ -134,6 +140,7 @@
+     emit(d,1);emit(d,0);
+     assert(d.leaveHome(false)&&!d.homeActive&&!d.flipPending());
+     assert(d.present(screens,empty)); // correct legacy restoration after full drain
++    assert(d.lease(0)==-1 && leaseCalls==0); // paired legacy pending is also a startup lease barrier
+     emit(d,0);emit(d,1);
+     assert(!d.flipPending());
+ 
+@@ -148,6 +155,30 @@
+     d.homeDisabled=false;
+     const int gamefd=d.lease(0);
+     assert(gamefd>=0 && leaseCalls==1 && d.leasedScreen()==0 && !d.homeActive);
++    assert(d.verifiedDuoTopLeaseProfile());
++    // No F: a retained verified guest framebuffer remains until a new paired render.
++    const uint32_t U_prelaunch = d.p[0].buf[d.p[0].front].fb;
++    const uint32_t U_guest = 70, U_f_overlay = 61;
++    currentFb[0] = U_prelaunch;
++    close(gamefd); leaseAlive=false;
++    assert(!d.reclaimAfterOriginalMenu(U_prelaunch,true));
++    currentFb[0] = U_guest;
++    assert(!d.reclaimAfterOriginalMenu(U_guest,false));
++    assert(d.reclaimAfterOriginalMenu(U_guest,true));
++    top[0] = 44; // distinct U_newreturn generation, even if a real same-title preview looks alike
++    assert(d.present(screens,empty) && queued.size()==2 && currentFb[0]==U_guest);
++    Event firstTop = queued[0];
++    events.push_back({12, firstTop.fb, firstTop.data});
++    events.push_back({11, U_prelaunch, &d.pending});
++    d.handleEvents();
++    assert(d.pending==2 && currentFb[0]==U_guest);
++    emit(d,0); assert(currentFb[0]!=U_prelaunch && currentFb[0]!=U_f_overlay);
++    events.push_back(firstTop); d.handleEvents();
++    assert(d.pending==1 && !d.finishOriginalReturn());
++    emit(d,1); assert(d.finishOriginalReturn() && rmCalls==0);
++    puts("PASS no-F retain guest 70: old preview is not accepted; only fresh upper/lower cookies finish return.");
++    const int gameWithF=d.lease(0);
++    assert(gameWithF>=0 && leaseCalls==2);
+     shadow(d);
+     d.trialIsolateOriginalMenu(true);
+     d.originalMenu(true);
+@@ -159,11 +190,16 @@
+     assert(!d.reclaimAfterOriginalMenu());
+     emit(d,0); d.originalMenu(false);
+     assert(!d.reclaimAfterOriginalMenu()); // old lease still in kernel roster
+-    close(gamefd); leaseAlive=false;
+-    assert(d.reclaimAfterOriginalMenu() && !d.homeAvailable() && !d.presentHome(screens,all,true));
++    close(gameWithF); leaseAlive=false;
++    assert(currentFb[0]==U_f_overlay);
++    assert(!d.reclaimAfterOriginalMenu(U_f_overlay,true));
++    assert(d.reclaimAfterOriginalMenu(U_f_overlay,false) && !d.homeAvailable() && !d.presentHome(screens,all,true));
+     assert(!d.finishOriginalReturn() && rmCalls==0);
+     assert(d.present(screens,empty) && queued.size()==2); // first frame is always full & paired
+-    assert(queued[0].data==&d.pending && queued[1].data==&d.pending);
++    assert(queued[0].data!=&d.pending && queued[1].data!=&d.pending && queued[0].data!=queued[1].data);
++    assert(currentFb[0]==U_f_overlay);
++    events.push_back(firstTop); d.handleEvents();
++    assert(d.pending==2); // even a previous session's correct CRTC cannot acknowledge this one
+     emit(d,0);
+     assert(!d.finishOriginalReturn() && rmCalls==0);
+     emit(d,1);
+@@ -171,7 +207,7 @@
+     assert(!d.originalFrameWasIsolated() && !d.isolateOriginalMenu && !d.originalPanel.buf[0].fb);
+     assert(d.presentHome(screens,all,true)); emit(d,0); emit(d,1);
+     puts("PASS combined ownership: blocked HOME handoff while pending, real lease, F-only shadow, clear after two paired return completions, then resume HOME.");
+-    const int nextGame=d.lease(0); assert(nextGame>=0 && leaseCalls==2);
++    const int nextGame=d.lease(0); assert(nextGame>=0 && leaseCalls==3);
+     shadow(d); d.trialIsolateOriginalMenu(true); d.originalMenu(true);
+     assert(d.present(screens,all)); emit(d,0); d.originalMenu(false);
+     close(nextGame); leaseAlive=false; assert(d.reclaimAfterOriginalMenu());
