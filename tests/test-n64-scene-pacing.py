@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "overlay/system/rootfs/usr/libexec/banana/run-retroarch-duolite"
 CORE = "/usr/lib/libretro/mupen64plus_next_libretro.so"
 ALT = "/usr/lib/libretro/parallel_n64_libretro.so"
-PATCH = ROOT / "overlay/buildroot/patches/retroarch/0009-duolite-n64-scene-pacing-trial.patch"
+PATCH = ROOT / "overlay/buildroot/patches/retroarch/0010-duolite-n64-scene-pacing-trial.patch"
 KEYS = ("BANANA_N64_SCENE_TRACE", "MESA_SHADER_CACHE_SHOW_STATS", "MESA_SHADER_CACHE_DIR")
 
 

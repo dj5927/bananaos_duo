@@ -1,22 +1,22 @@
-name: Duo Lite alpha.3 artifact-only integration
+name: Duo Lite alpha.3 qualified non-Qt review
 on:
   push:
-    branches: ['review/duolite-alpha3-artifact-only']
+    branches: ['review/duolite-alpha3-qualified-nonqt']
     paths: [VERSION, .github/workflows/firmware-alpha3-review.yml]
 permissions:
   contents: read
 concurrency:
-  group: duolite-alpha3-artifact-only
+  group: duolite-alpha3-qualified-nonqt
   cancel-in-progress: false
 jobs:
   checks:
-    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-artifact-only'
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-qualified-nonqt'
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
   build:
     needs: checks
-    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-artifact-only'
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-qualified-nonqt'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:
@@ -33,7 +33,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends squashfs-tools libdrm-dev
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
-      - name: Confirm exact source and exercise opt-in DRM ownership and N64 gates
+      - name: Confirm exact source and exercise DRM ownership, OTA, PCE and N64 gates
         shell: bash
         run: |
           set -euo pipefail
@@ -55,7 +55,7 @@ jobs:
         run: |
           set +e
           {
-            sh scripts/build.sh banana-nanods-patch libretro-mupen64plus-next-patch retroarch-patch
+            sh scripts/build.sh banana-nanods-patch libretro-mupen64plus-next-patch retroarch-patch bananafront-patch libretro-beetle-pce-fast-patch banana-sftp-server-patch
             stage=$?
             if ((stage == 0)); then make release; else exit "$stage"; fi
           } 2>&1 | tee "$RUNNER_TEMP/alpha3-build.log"
@@ -80,6 +80,26 @@ jobs:
             --stage "$PWD/review-dist" --scratch "$RUNNER_TEMP"
           test -z "$(find review-dist -maxdepth 1 -type f -name '*.update.tar' -print -quit)"
           (cd review-dist && sha256sum --strict -c SHA256SUMS-review.txt)
+      - name: Seal the one build's OTA for a separate qualified publish step
+        shell: bash
+        run: |
+          set -euo pipefail
+          target=banana-duolite-0.8.0-alpha.3.update.tar
+          mkdir -m 0755 ota-review
+          ln "dist/$target" ota-review/
+          ln dist/release-manifest.json review-dist/qualification.json ota-review/
+          ln dist/banana-duolite-0.8.0-alpha.3-sources.tar.gz* ota-review/
+          (cd ota-review; sha256sum --binary "$target" release-manifest.json banana-duolite-0.8.0-alpha.3-sources.tar.gz*               | sed 's/ \*/  /' > SHA256SUMS-duolite.txt; sha256sum --strict -c SHA256SUMS-duolite.txt)
+          target_sha="$(sha256sum "ota-review/$target" | cut -d' ' -f1)"
+          jq -e --arg sha "$target_sha" '.otaSha256 == $sha and .rollbackWithNewUpdater == true and .publication == false' ota-review/qualification.json
+      - name: Upload exact verified OTA, corresponding source and sealed receipt (no release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: duolite-alpha3-qualified-ota-source-review
+          compression-level: 0
+          retention-days: 7
+          path: ota-review/*
+          if-no-files-found: error
       - name: Upload bounded failure diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

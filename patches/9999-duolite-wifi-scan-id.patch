@@ -1,0 +1,229 @@
+--- a/system/rootfs/usr/libexec/banana/duolite-wifi-event-scan
++++ b/system/rootfs/usr/libexec/banana/duolite-wifi-event-scan
+@@ -32,6 +32,23 @@
+             events.append(data.partition(b">")[2])
+ 
+ 
++def scan_id(value):
++    # wpa_supplicant 2.11 command and event IDs are printed as unsigned ints.
++    if (not value.isdigit() or len(value) > 10 or
++            (len(value) > 1 and value.startswith(b"0"))):
++        return None
++    return value if int(value) <= 4294967295 else None
++
++
++def ready_event(message):
++    fields = message.split()
++    if fields == [READY]:
++        return b""  # untagged autoscan/legacy completion
++    if len(fields) == 2 and fields[0] == READY and fields[1].startswith(b"id="):
++        return scan_id(fields[1][3:])
++    return None
++
++
+ def scan(peer, runtime, *, wait=9.0):
+     accepted = False
+     try:
+@@ -47,17 +64,35 @@
+                     # networks. On BUSY the same supplicant may be finishing a scan.
+                     edge = time.monotonic()
+                     accepted = True  # If reply is lost, do not issue a second scan.
+-                    reply, pending = command(ctrl, b"SCAN", edge + 1)
+-                    if reply not in (b"OK", b"FAIL-BUSY"):
+-                        return UNAVAILABLE, b""
+-                    ready = reply == b"FAIL-BUSY" and any(event.split()[:1] == [READY] for event in pending)
++                    # Native 2.11 supports use_id for attribution, not a different RF
++                    # scan. An unrelated autoscan completion can arrive at any point.
++                    reply, pending = command(ctrl, b"SCAN use_id=1", edge + 1)
++                    requested = scan_id(reply)
++                    busy = reply == b"FAIL-BUSY"
++                    legacy = reply == b"OK"
++                    if requested is None and not busy and not legacy:
++                        return CACHE_ONLY, b""  # no second request after transmission
++
++                    # On BUSY, a completion may refresh the cache, but it's not ours.
++                    # Legacy OK cannot establish attribution; ignore pre-reply events.
++                    def matches(message):
++                        observed = ready_event(message)
++                        return observed is not None if busy or legacy else observed == requested
++
++                    ready = not legacy and any(matches(event) for event in pending)
+                     while not ready:
+                         event = receive(ctrl, edge + wait)
+                         if event.startswith(b"<"):
+                             message = event.partition(b">")[2]
+-                            if message.startswith(FAILED):
++                            # 2.11 failures have no ID. They cannot cancel a tagged
++                            # request; let its original deadline lead to cached results.
++                            fields = message.split()
++                            if ((busy or legacy) and fields[:1] == [FAILED] and
++                                    b"retry=1" not in fields):
+                                 return CACHE_ONLY, b""
+-                            ready = message.split()[:1] == [READY]
++                            ready = matches(message)
++                    if busy or legacy:
++                        return CACHE_ONLY, b""
+                     results, _ = command(ctrl, b"SCAN_RESULTS", time.monotonic() + 1)
+                     if not results.startswith(b"bssid / frequency / signal level / flags / ssid"):
+                         return CACHE_ONLY, b""
+--- a/system/rootfs/usr/libexec/banana/wifi
++++ b/system/rootfs/usr/libexec/banana/wifi
+@@ -91,7 +91,11 @@
+         python3 -B /usr/libexec/banana/duolite-wifi-event-scan
+         case $? in
+         0) exit 0 ;;
+-        3) $W scan_results; exit $? ;; # scan timed out; no extra scan
++        3) # Ready cache, but no attributed fresh result. No extra scan.
++           $W scan_results
++           code=$?
++           [ "$code" -ne 0 ] || printf 'banana_scan_cache_fallback=1\n'
++           exit "$code" ;;
+         esac
+     fi
+     $W scan >/dev/null      # FAIL-BUSY while one is running: its results come all the same
+--- a/tools/duolite/test-wifi-event.py
++++ b/tools/duolite/test-wifi-event.py
+@@ -1,68 +1,94 @@
++"""Deterministic supplicant AF_UNIX protocol model; no actual socket or radio."""
+ import importlib.machinery
+ import importlib.util
+-import socket
+ from pathlib import Path
+ import tempfile
++import unittest
+ from unittest.mock import patch
+-import unittest
+ 
+-path=Path(__file__).resolve().parents[2]/"system/rootfs/usr/libexec/banana/duolite-wifi-event-scan"
+-loader=importlib.machinery.SourceFileLoader("scan", str(path))
+-spec=importlib.util.spec_from_loader("scan", loader)
+-scan=importlib.util.module_from_spec(spec)
++path = Path(__file__).resolve().parents[2] / "system/rootfs/usr/libexec/banana/duolite-wifi-event-scan"
++loader = importlib.machinery.SourceFileLoader("scan", str(path))
++scan = importlib.util.module_from_spec(importlib.util.spec_from_loader("scan", loader))
+ loader.exec_module(scan)
+-HEADER=b"bssid / frequency / signal level / flags / ssid"
+-RESULT=HEADER+b"\n02:00:00:00:00:00\t5180\t-48\t[WPA2]\n"
+-EVENT=b"<3>CTRL-EVENT-SCAN-RESULTS "
+ 
+-class TestScan(unittest.TestCase):
+-    def run_case(self, sequence, expected, fresh=False):
+-        commands=[]
+-        class Model:
++HEADER = b"bssid / frequency / signal level / flags / ssid"
++RESULT = HEADER + b"\n02:00:00:00:00:00\t5180\t-48\t[WPA2-PSK-CCMP][ESS]\tFixture\n"
++READY = b"<3>CTRL-EVENT-SCAN-RESULTS"
++FAIL = b"<3>CTRL-EVENT-SCAN-FAILED ret=-16"
++
++class ScanTest(unittest.TestCase):
++    def run_case(self, events, expected, fresh=False, *, attach=b"OK", result=RESULT):
++        commands = []
++        class FakeSocket:
+             def __init__(self):
+-                self.replies=[]
+-                self.phases=iter(sequence)
+-            def __enter__(self): return self
+-            def __exit__(self,*_): pass
+-            def bind(self,_): pass
+-            def connect(self,_): pass
+-            def settimeout(self,_): pass
+-            def send(self,command):
+-                if command == b"DETACH":
+-                    self.replies.append(b"OK")
+-                else:
+-                    self.replies.extend(next(self.phases))
+-                    commands.append(command)
+-            def recvmsg(self,_):
+-                if not self.replies:
++                self.queue = []
++            def __enter__(self):
++                return self
++            def __exit__(self, *_):
++                return False
++            def bind(self, peer):
++                self.local = peer
++            def connect(self, peer):
++                self.peer = peer
++            def settimeout(self, _):
++                pass
++            def send(self, command):
++                commands.append(command)
++                self.queue += {b"ATTACH": [attach], b"DETACH": [b"OK"],
++                               b"SCAN use_id=1": events, b"SCAN_RESULTS": [result]}[command]
++            def recvmsg(self, _):
++                if not self.queue:
+                     raise TimeoutError
+-                return self.replies.pop(0), (), 0, None
++                return self.queue.pop(0), (), 0, None
+         with tempfile.TemporaryDirectory(prefix="duo-qa.") as tmp:
+-            with patch.object(scan.socket,"socket",return_value=Model()):
+-                status, value=scan.scan(tmp+"/fake",tmp,wait=.25)
++            mock = FakeSocket()
++            with patch.object(scan.socket, "socket", return_value=mock):
++                status, value = scan.scan(tmp+"/fake", tmp, wait=.15)
++            self.assertEqual(mock.peer, tmp+"/fake")
++            self.assertTrue(mock.local.startswith(tmp+"/scan."))
+             self.assertFalse(list(Path(tmp).iterdir()))
+-        self.assertEqual(status,expected)
+-        self.assertEqual(value,RESULT if fresh else b"")
+-        return commands
++        self.assertEqual(status, expected)
++        self.assertEqual(value, RESULT if fresh else b"")
++        self.assertEqual(commands.count(b"SCAN use_id=1"), 1 if attach == b"OK" else 0)
++        self.assertEqual(commands.count(b"SCAN_RESULTS"), (1 if fresh or result != RESULT else 0))
++        self.assertEqual(commands.count(b"DETACH"), 1 if attach == b"OK" else 0)
+ 
+-    def test_waits_for_scan_finished_and_reads_new_cache(self):
+-        self.assertEqual(self.run_case([[b"OK"],[b"OK",EVENT.rstrip()],[RESULT]],0,True),
+-                         [b"ATTACH",b"SCAN",b"SCAN_RESULTS"])
++    def test_early_matching_completion_is_not_lost_before_numeric_reply(self):
++        self.run_case([READY+b" id=29", b"29"], 0, True)
+ 
+-    def test_busy_waits_instead_of_restarting(self):
+-        self.assertEqual(self.run_case([[b"OK"],[EVENT.rstrip(),b"FAIL-BUSY"],[RESULT]],0,True),
+-                         [b"ATTACH",b"SCAN",b"SCAN_RESULTS"])
++    def test_after_ack_ignores_stale_untagged_and_mismatched_then_reads_own(self):
++        self.run_case([b"4294967295", READY, READY+b" id=4", READY+b" id=4294967295"], 0, True)
+ 
+-    def test_unrelated_or_stale_event_does_not_finish_new_scan(self):
+-        self.assertEqual(self.run_case([[b"OK"],[EVENT.rstrip(),b"OK",b"<3>CONNECTED"]],3),
+-                         [b"ATTACH",b"SCAN"])
++    def test_stale_untagged_and_malformed_only_returns_cache(self):
++        self.run_case([READY+b" id=5", b"50", READY, READY+b" id=050",
++                       READY+b" id=50 extra=1", READY+b" id=x"], 3)
+ 
+-    def test_scan_failed_falls_back_to_cache_without_new_scan(self):
+-        self.assertEqual(self.run_case([[b"OK"],[b"OK",b"<3>CTRL-EVENT-SCAN-FAILED ret=-16"]],3),
+-                         [b"ATTACH",b"SCAN"])
++    def test_old_ack_waits_but_reports_unattributed_cache(self):
++        self.run_case([READY, b"OK", READY], 3)
+ 
+-    def test_unavailable_control_does_not_scan(self):
+-        self.assertEqual(self.run_case([[b"FAIL"]],2),[b"ATTACH"])
++    def test_busy_completion_before_reply_not_claimed_as_owned(self):
++        self.run_case([READY+b" id=58", b"FAIL-BUSY"], 3)
+ 
+-if __name__=="__main__":
++    def test_invalid_numeric_ack_never_restarts_scan(self):
++        self.run_case([b"4294967296"], 3)
++
++    def test_failure_and_retry_do_not_promote_or_cancel_tagged_result(self):
++        self.run_case([b"58", FAIL, FAIL+b" retry=1", READY+b" id=58"], 0, True)
++
++    def test_failure_without_matching_result_returns_cache(self):
++        self.run_case([b"58", FAIL], 3)
++
++    def test_empty_tagged_result_rejected_without_rescanning(self):
++        self.run_case([b"0", READY+b" id=0"], 3, result=b"FAIL\n")
++
++    def test_attach_failure_never_sends_scan(self):
++        self.run_case([], 2, attach=b"FAIL")
++
++    def test_missing_control_socket_never_creates_leftovers(self):
++        with tempfile.TemporaryDirectory(prefix="duo-qa.") as tmp:
++            with patch.object(scan.socket, "socket", side_effect=FileNotFoundError):
++                self.assertEqual(scan.scan(tmp+"/missing", tmp, wait=.1), (2, b""))
++            self.assertFalse(list(Path(tmp).iterdir()))
++
++if __name__ == "__main__":
+     unittest.main()

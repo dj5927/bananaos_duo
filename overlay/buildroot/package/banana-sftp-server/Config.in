@@ -1,0 +1,14 @@
+config BR2_PACKAGE_BANANA_SFTP_SERVER
+	bool "BananaOS Duo Lite SFTP subsystem"
+	depends on BR2_BANANA_DUOLITE
+	depends on BR2_PACKAGE_DROPBEAR
+	depends on BR2_USE_MMU
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_ZLIB
+	help
+	  Install only the OpenSSH sftp-server program at the path used by
+	  Dropbear. It has no listener and the existing SSH switch, defaults
+	  and authentication still control access. No OpenSSH daemon,
+	  client, key utility, configuration or init script is installed.
+
+	  https://www.openssh.com/portable.html

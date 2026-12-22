@@ -1,0 +1,159 @@
+diff --git a/libretro.c b/libretro.c
+--- a/libretro.c
++++ b/libretro.c
+@@ -37,7 +37,7 @@
+ #define MEDNAFEN_CORE_NAME_MODULE "pce_fast"
+ #define MEDNAFEN_CORE_NAME "Beetle PCE Fast"
+ #define MEDNAFEN_CORE_VERSION "v1.31.0.0"
+-#define MEDNAFEN_CORE_EXTENSIONS "pce|cue|ccd|chd|toc|m3u"
++#define MEDNAFEN_CORE_EXTENSIONS "pce|cue|ccd|chd|toc|m3u|iso"
+ #define MEDNAFEN_CORE_TIMING_FPS 59.82
+ #define MEDNAFEN_CORE_GEOMETRY_BASE_W 256
+ #define MEDNAFEN_CORE_GEOMETRY_BASE_H 243
+@@ -1624,6 +1624,7 @@
+        !strcasecmp(ext, "ccd") ||
+        !strcasecmp(ext, "chd") ||
+        !strcasecmp(ext, "toc") ||
++       !strcasecmp(ext, "iso") ||
+        !strcasecmp(ext, "m3u")))
+       return MDFNI_LoadCD(path, ext);
+ 
+diff --git a/mednafen/cdrom/CDAccess.c b/mednafen/cdrom/CDAccess.c
+--- a/mednafen/cdrom/CDAccess.c
++++ b/mednafen/cdrom/CDAccess.c
+@@ -24,6 +24,7 @@
+  * its concrete struct (embedding CDAccess as first member) and installs
+  * the vtable. */
+ CDAccess *CDAccess_Image_New(const char *path, bool image_memcache);
++CDAccess *CDAccess_Image_NewISO(const char *path, bool image_memcache);
+ CDAccess *CDAccess_CCD_New  (const char *path, bool image_memcache);
+ #ifdef HAVE_CHD
+ CDAccess *CDAccess_CHD_New  (const char *path, bool image_memcache);
+@@ -61,5 +62,7 @@
+    if (has_ext(path, "chd"))
+       return CDAccess_CHD_New(path, image_memcache);
+ #endif
++   if (has_ext(path, "iso"))
++      return CDAccess_Image_NewISO(path, image_memcache);
+    return CDAccess_Image_New(path, image_memcache);
+ }
+diff --git a/mednafen/cdrom/CDAccess_Image.c b/mednafen/cdrom/CDAccess_Image.c
+--- a/mednafen/cdrom/CDAccess_Image.c
++++ b/mednafen/cdrom/CDAccess_Image.c
+@@ -518,6 +518,79 @@
+    self->toc.tracks[100].adr = ADR_CURPOS;
+    self->toc.tracks[100].control = self->Tracks[self->FirstTrack + self->NumTracks - 1].subq_control;
+    self->toc.tracks[100].valid = true;
++}
++
++/* Single-track ISO only: PC Engine IPL media often have no ISO-9660
++ * filesystem. CUE/TOC/CCD/CHD carry the original multi-track layout. */
++static bool CDAccess_Image_ISOOpen(CDAccess_Image *self, const char *path,
++      bool image_memcache)
++{
++   static const uint8_t raw_sync[] = {0, 255, 255, 255, 255, 255, 255,
++                                     255, 255, 255, 255, 0};
++   static const char boot_id[] = "PC Engine CD-ROM SYSTEM";
++   static const uint8_t iso9660_pvd[] = {1, 'C', 'D', '0', '0', '1', 1};
++   const uint64_t sector_size = 2048;
++   CDRFILE_TRACK_INFO *track = &self->Tracks[1];
++   cdstream *fp = cdstream_new(path);
++   uint64_t size;
++   uint8_t header[sizeof(boot_id) - 1];
++   bool identified;
++   unsigned i;
++
++   if(!fp)
++      return false;
++   size = cdstream_size(fp);
++   /* Bound to the CD MSF range, including the 150-sector pregap. */
++   if(size < 2 * sector_size || size % sector_size ||
++         size / sector_size > 100 * 60 * 75 - 150 ||
++         cdstream_read(fp, header, sizeof(raw_sync)) != sizeof(raw_sync) ||
++         !memcmp(header, raw_sync, sizeof(raw_sync)))
++      goto invalid;
++
++   /* As in Libretro's PC Engine CD media recognizer: sector 1, byte 32. */
++   cdstream_seek(fp, sector_size + 32, SEEK_SET);
++   identified = cdstream_read(fp, header, sizeof(header)) == sizeof(header) &&
++         !memcmp(header, boot_id, sizeof(header));
++   if(!identified && size >= 17 * sector_size)
++   {
++      cdstream_seek(fp, 16 * sector_size, SEEK_SET);
++      identified = cdstream_read(fp, header, sizeof(iso9660_pvd)) ==
++         sizeof(iso9660_pvd) && !memcmp(header, iso9660_pvd, sizeof(iso9660_pvd));
++   }
++   if(!identified)
++      goto invalid;
++
++   if(image_memcache)
++   {
++      cdstream_destroy(fp);
++      fp = cdstream_new_memcached(path);
++      if(!fp)
++         return false;
++      if(cdstream_size(fp) != size)
++         goto invalid;
++   }
++
++   self->disc_type = DISC_TYPE_CDDA_OR_M1;
++   self->FirstTrack = self->LastTrack = self->NumTracks = 1;
++   self->total_sectors = (int32_t)(size / sector_size);
++   track->fp = fp;
++   track->FirstFileInstance = true;
++   track->sectors = self->total_sectors;
++   track->DIFormat = DI_FORMAT_MODE1;
++   track->subq_control = SUBQ_CTRLF_DATA;
++   track->pregap = 150;
++   for(i = 0; i < 100; i++)
++      track->index[i] = INT32_MAX;
++   track->index[1] = 0;
++   CDAccess_Image_GenerateTOC(self);
++   return true;
++
++invalid:
++   log_cb(RETRO_LOG_ERROR,
++         "Unsupported ISO: expected a single MODE1/2048 data track. "
++         "Use the original CUE/CHD for raw or mixed-mode discs.\n");
++   cdstream_destroy(fp);
++   return false;
+ }
+ 
+ static bool CDAccess_Image_ImageOpen(CDAccess_Image *self, const char *path, bool image_memcache)
+@@ -1397,7 +1470,7 @@
+    free(self);
+ }
+ 
+-CDAccess *CDAccess_Image_New(const char *path, bool image_memcache)
++static CDAccess *image_new(const char *path, bool image_memcache, bool single_data_track)
+ {
+    CDAccess_Image *self = (CDAccess_Image *)calloc(1, sizeof(*self));
+    if(!self)
+@@ -1410,7 +1483,26 @@
+ 
+    subq_map_init(&self->SubQReplaceMap);
+ 
+-   CDAccess_Image_ImageOpen(self, path, image_memcache);
++   if(single_data_track)
++   {
++      if(!CDAccess_Image_ISOOpen(self, path, image_memcache))
++      {
++         CDAccess_Image_destroy(&self->base);
++         return NULL;
++      }
++   }
++   else
++      CDAccess_Image_ImageOpen(self, path, image_memcache);
+ 
+    return &self->base;
+ }
++
++CDAccess *CDAccess_Image_New(const char *path, bool image_memcache)
++{
++   return image_new(path, image_memcache, false);
++}
++
++CDAccess *CDAccess_Image_NewISO(const char *path, bool image_memcache)
++{
++   return image_new(path, image_memcache, true);
++}

@@ -1,0 +1,307 @@
+--- a/gfx/common/gl2_common.h
++++ b/gfx/common/gl2_common.h
+@@ -257,6 +257,7 @@
+ 
+    char device_str[128];
+    bool pbo_readback_valid[4];
++   bool duo_ozone_active;
+ };
+ 
+ bool gl2_load_luts(
+--- a/gfx/drivers/gl2.c
++++ b/gfx/drivers/gl2.c
+@@ -62,6 +62,7 @@
+ #include "../../record/record_driver.h"
+ #include "../../verbosity.h"
+ #include "../common/gl2_common.h"
++#include "../duolite_ozone.h"
+ 
+ #ifdef HAVE_THREADS
+ #include "../video_thread_wrapper.h"
+@@ -514,13 +515,27 @@
+    if (!draw->coords->lut_tex_coord)
+       draw->coords->lut_tex_coord = &gl2_tex_coords[0];
+ 
+-   glViewport(draw->x, draw->y, draw->width, draw->height);
++   const math_matrix_4x4 *mvp = draw->matrix_data ?
++      (const math_matrix_4x4*)draw->matrix_data : &gl->mvp_no_rot;
++   math_matrix_4x4 rotated;
++   if (gl->duo_ozone_active)
++   {
++      int x,y,w,h;
++      if (!(draw->x >= -32768.f && draw->x <= 32768.f &&
++            draw->y >= -32768.f && draw->y <= 32768.f) ||
++          !duo_ozone_rotate_rect((int)draw->x,(int)draw->y,
++             draw->width,draw->height,video_height,&x,&y,&w,&h))
++         return;
++      glViewport(x,y,w,h);
++      duo_ozone_rotate_mvp(&rotated,mvp);
++      mvp=&rotated;
++   }
++   else
++      glViewport(draw->x, draw->y, draw->width, draw->height);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)draw->texture);
+ 
+    gl->shader->set_coords(gl->shader_data, draw->coords);
+-   gl->shader->set_mvp(gl->shader_data,
+-         draw->matrix_data ? (math_matrix_4x4*)draw->matrix_data
+-      : (math_matrix_4x4*)&gl->mvp_no_rot);
++   gl->shader->set_mvp(gl->shader_data, mvp);
+ 
+ 
+    glDrawArrays(gfx_display_prim_to_gl_enum(
+@@ -616,7 +631,20 @@
+       int x, int y,
+       unsigned width, unsigned height)
+ {
+-   glScissor(x, video_height - y - height, width, height);
++   gl2_t *gl=(gl2_t*)data;
++   if (gl && gl->duo_ozone_active)
++   {
++      int dx,dy,dw,dh;
++      const int64_t by=(int64_t)video_height-y-height;
++      if (by<INT_MIN || by>INT_MAX ||
++          !duo_ozone_rotate_rect(x,(int)by,width,height,video_height,
++              &dx,&dy,&dw,&dh))
++         glScissor(0,0,0,0);
++      else
++         glScissor(dx,dy,dw,dh);
++   }
++   else
++      glScissor(x, video_height - y - height, width, height);
+    glEnable(GL_SCISSOR_TEST);
+ #ifdef MALI_BUG
+    /* TODO/FIXME: If video width/height changes between
+@@ -636,7 +664,11 @@
+       unsigned video_width,
+       unsigned video_height)
+ {
+-   glScissor(0, 0, video_width, video_height);
++   gl2_t *gl=(gl2_t*)data;
++   if (gl && gl->duo_ozone_active)
++      glScissor(0,0,video_height,video_width);
++   else
++      glScissor(0, 0, video_width, video_height);
+    glDisable(GL_SCISSOR_TEST);
+ #ifdef MALI_BUG
+    scissor_set_rectangle(0, video_width - 1, 0, video_height - 1, 0);
+@@ -820,8 +852,14 @@
+    if (gl->shader)
+    {
+       gl->shader->set_coords(gl->shader_data, coords);
+-      gl->shader->set_mvp(gl->shader_data,
+-            &gl->mvp_no_rot);
++      if (gl->duo_ozone_active)
++      {
++         math_matrix_4x4 rotated;
++         duo_ozone_rotate_mvp(&rotated,&gl->mvp_no_rot);
++         gl->shader->set_mvp(gl->shader_data,&rotated);
++      }
++      else
++         gl->shader->set_mvp(gl->shader_data,&gl->mvp_no_rot);
+    }
+ 
+    glDrawArrays(GL_TRIANGLES, 0, coords->vertices);
+@@ -1279,6 +1317,17 @@
+ {
+    float device_aspect      = (float)vp_width / (float)vp_height;
+ 
++   if (gl->duo_ozone_active)
++   {
++      /* Font positions/metrics use logical landscape dimensions while the
++       * actual viewport (and composed glyph projection) are portrait. */
++      gl->vp.x=gl->vp.y=0;
++      gl->vp.width=gl->vp.full_width=gl->video_height;
++      gl->vp.height=gl->vp.full_height=gl->video_width;
++      glViewport(0,0,gl->video_width,gl->video_height);
++      return;
++   }
++
+    if (gl->ctx_driver->translate_aspect)
+       device_aspect         = gl->ctx_driver->translate_aspect(
+             gl->ctx_data, vp_width, vp_height);
+@@ -3607,9 +3656,38 @@
+ #if defined(HAVE_MENU)
+    if (gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE)
+    {
+-      menu_driver_frame(menu_is_alive, video_info);
++      const bool duo_ozone = menu_is_alive &&
++          duo_ozone_portrait_enabled(width,height) &&
++          string_is_equal(gl->ctx_driver->ident,"kms") &&
++          string_is_equal(config_get_ptr()->arrays.video_driver,"gl") &&
++          string_is_equal(config_get_ptr()->arrays.video_context_driver,"kms") &&
++          string_is_equal(menu_driver_ident(),"ozone");
++      if (duo_ozone)
++      {
++         struct video_viewport saved=gl->vp;
++         const unsigned info_w=video_info->width, info_h=video_info->height;
++         GLint viewport[4], scissor[4];
++         const GLboolean scissor_on=glIsEnabled(GL_SCISSOR_TEST);
++         glGetIntegerv(GL_VIEWPORT,viewport);
++         glGetIntegerv(GL_SCISSOR_BOX,scissor);
++         gl->duo_ozone_active=true;
++         video_info->width=height;
++         video_info->height=width;
++         gl2_set_viewport(gl,width,height,true,false,false);
++         menu_driver_frame(true,video_info);
++         video_info->width=info_w;
++         video_info->height=info_h;
++         gl->duo_ozone_active=false;
++         gl->vp=saved;
++         glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
++         glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
++         if (scissor_on) glEnable(GL_SCISSOR_TEST);
++         else glDisable(GL_SCISSOR_TEST);
++      }
++      else
++         menu_driver_frame(menu_is_alive, video_info);
+ 
+-      if (gl->menu_texture)
++      if (!duo_ozone && gl->menu_texture)
+          gl2_draw_texture(gl);
+    }
+    else if (statistics_show)
+--- a/menu/drivers/ozone.c
++++ b/menu/drivers/ozone.c
+@@ -45,6 +45,7 @@
+ 
+ #include "../../config.def.h"
+ #include "../../configuration.h"
++#include "../../gfx/duolite_ozone.h"
+ #include "../../content.h"
+ #include "../../core_info.h"
+ #include "../../defaults.h"
+@@ -2967,6 +2968,25 @@
+    return scroll_y;
+ }
+ 
++static void ozone_get_video_size(unsigned *w,unsigned *h)
++{
++   unsigned physical_w,physical_h;
++   video_driver_get_size(&physical_w,&physical_h);
++   const settings_t *cfg=config_get_ptr();
++   if (string_is_equal(cfg->arrays.video_driver,"gl") &&
++       string_is_equal(cfg->arrays.video_context_driver,"kms") &&
++       duo_ozone_portrait_enabled(physical_w,physical_h))
++   {
++      if (w) *w=physical_h;
++      if (h) *h=physical_w;
++   }
++   else
++   {
++      if (w) *w=physical_w;
++      if (h) *h=physical_h;
++   }
++}
++
+ static void ozone_draw_icon(
+       gfx_display_t *p_disp,
+       void *userdata,
+@@ -4599,7 +4619,7 @@
+       ozone->flags           &= ~OZONE_FLAG_IS_PLAYLIST_OLD;
+ 
+    /* Deep copy visible elements */
+-   video_driver_get_size(NULL, &video_info_height);
++   ozone_get_video_size(NULL, &video_info_height);
+    y                          = ozone->dimensions.header_height + ozone->dimensions.entry_padding_vertical;
+    entries_end                = MENU_LIST_GET_SELECTION(menu_list, 0)->size;
+    selection_buf              = MENU_LIST_GET_SELECTION(menu_list, 0);
+@@ -4714,7 +4734,7 @@
+    struct menu_state *menu_st = menu_state_get_ptr();
+    menu_input_t *menu_input   = &menu_st->input_state;
+ 
+-   video_driver_get_size(NULL, &video_info_height);
++   ozone_get_video_size(NULL, &video_info_height);
+ 
+    if (ozone->categories_selection_ptr != new_selection)
+    {
+@@ -5475,7 +5495,7 @@
+    file_list_t *selection_buf = MENU_LIST_GET_SELECTION(menu_list, 0);
+    uintptr_t tag              = (uintptr_t)selection_buf;
+ 
+-   video_driver_get_size(NULL, &video_info_height);
++   ozone_get_video_size(NULL, &video_info_height);
+ 
+    if (!node)
+       return;
+@@ -5589,7 +5609,7 @@
+    if (!selection_buf->size)
+       return;
+ 
+-   video_driver_get_size(&video_info_width, &video_info_height);
++   ozone_get_video_size(&video_info_width, &video_info_height);
+ 
+    if (menu_show_sublabels)
+       sublabel_max_width         = ozone_get_sublabel_max_width(ozone, video_info_width, entry_padding);
+@@ -5716,7 +5736,7 @@
+    float invert                      = (ozone->flags & OZONE_FLAG_FADE_DIRECTION) ? -1 : 1;
+    float alpha_anim                  = old_list ? alpha : 1.0f - alpha;
+ 
+-   video_driver_get_size(&video_info_width, &video_info_height);
++   ozone_get_video_size(&video_info_width, &video_info_height);
+ 
+    bottom_boundary                   = video_info_height
+          - ozone->dimensions.header_height
+@@ -9099,7 +9119,7 @@
+    for (i = 0; i < 15; i++)
+       ozone->pure_white[i]                      = 1.00f;
+ 
+-   video_driver_get_size(&width, &height);
++   ozone_get_video_size(&width, &height);
+ 
+    ozone->last_width                            = width;
+    ozone->last_height                           = height;
+@@ -13115,7 +13135,7 @@
+       return 0;
+    }
+ 
+-   video_driver_get_size(&width, &height);
++   ozone_get_video_size(&width, &height);
+ 
+    switch (gesture)
+    {
+--- /dev/null
++++ b/gfx/duolite_ozone.h
+@@ -0,0 +1,42 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++/* Duo Lite Ozone test: landscape menu commands on the rotated upper panel.
++ * No game, RGUI, lower display, compositor or global video config changes. */
++#ifndef BANANA_DUOLITE_OZONE_H
++#define BANANA_DUOLITE_OZONE_H
++#include <stdint.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <string.h>
++#include <gfx/math/matrix_4x4.h>
++
++static INLINE bool duo_ozone_portrait_enabled(unsigned w, unsigned h)
++{
++   const char *trial   = getenv("BANANA_DUO_OZONE_PORTRAIT_TRIAL");
++   const char *native  = getenv("BANANA_NATIVE_MENU_ROTATION");
++   const char *top     = getenv("BANANA_TOP");
++   const char *quarter = getenv("BANANA_TOP_ROTATION");
++   return w==1080 && h==1920 && trial && !strcmp(trial,"1") &&
++      native && !strcmp(native,"1") && top && !strcmp(top,"DSI-1") &&
++      quarter && !strcmp(quarter,"270");
++}
++
++/* Raw GL positions have bottom-left origin. Same +90deg clip transform
++ * as the existing Duo game/RGUI projection; triangle winding is unchanged.
++ * Negative x/y are valid (partly offscreen menu animations). */
++static INLINE bool duo_ozone_rotate_rect(int x, int y, unsigned w, unsigned h,
++      unsigned logical_h, int *dx, int *dy, int *dw, int *dh)
++{
++   const int64_t nx=(int64_t)logical_h-y-h;
++   if (!w || !h || w>INT_MAX || h>INT_MAX || nx<INT_MIN || nx>INT_MAX)
++      return false;
++   *dx=(int)nx; *dy=x; *dw=(int)h; *dh=(int)w;
++   return true;
++}
++
++static INLINE void duo_ozone_rotate_mvp(math_matrix_4x4 *out,
++      const math_matrix_4x4 *in)
++{
++   const math_matrix_4x4 ccw={{0,1,0,0, -1,0,0,0, 0,0,1,0, 0,0,0,1}};
++   matrix_4x4_multiply((*out),ccw,(*in));
++}
++#endif

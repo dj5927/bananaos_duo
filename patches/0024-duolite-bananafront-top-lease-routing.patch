@@ -1,0 +1,86 @@
+--- a/system/rootfs/usr/libexec/banana/run-retroarch
++++ b/system/rootfs/usr/libexec/banana/run-retroarch
+@@ -111,34 +111,50 @@
+     if [ "$MENU" = 1 ]; then
+         exec /usr/libexec/banana/run-retroarch-duolite --menu
+     fi
+-    if [ "$(setting ra_frontend)" = bananafront_duo_test ]; then
+-        # Only the bundled, software-rendered 2D core routes are trialled.
+-        # The old bananafront value and Auto do not opt existing users in.
+-        eligible=0
++    selected=$(setting ra_frontend)
++    if [ "$selected" = bananafront_duo_test ]; then
++        # BananaUI always leases the Duo's top for these systems. Its live
++        # lease is the authority; the legacy RG DS monitor index is not.
++        reason=
+         case "$BANANA_SYSTEM:$CORE" in
+           gb:/usr/lib/libretro/gambatte_libretro.so|gbc:/usr/lib/libretro/gambatte_libretro.so|\
+ gba:/usr/lib/libretro/gpsp_libretro.so|gba:/usr/lib/libretro/mgba_libretro.so|\
+ nes:/usr/lib/libretro/fceumm_libretro.so|nes:/usr/lib/libretro/banananes_libretro.so|\
+ snes:/usr/lib/libretro/snes9x_libretro.so|megadrive:/usr/lib/libretro/genesis_plus_gx_libretro.so|\
+-megadrive:/usr/lib/libretro/picodrive_libretro.so) eligible=1 ;;
++megadrive:/usr/lib/libretro/picodrive_libretro.so) ;;
++          *) reason=unsupported-bundled-core ;;
+         esac
+-        if [ "$eligible" = 1 ] && [ -x /usr/bin/bananafront ] &&
+-            [ -x /usr/libexec/banana/run-bananafront ] &&
+-            ! grep -Eq '^[[:space:]]*cheevos_hardcore_mode_enable[[:space:]]*=[[:space:]]*"?true"?([[:space:]]|$)'                  /data/retroarch/retroarch.cfg /data/home/.config/retroarch/retroarch.cfg 2>/dev/null; then
+-            mon=$(emu_override video_monitor_index)
+-            [ -n "$mon" ] || mon=$(sed -n '/^video_monitor_index = "\([0-9]\)"/{s//\1/;h};${x;p}' /data/retroarch/retroarch.cfg 2>/dev/null)
+-            if [ "${mon:-2}" = 2 ] && [ "${BANANA_TOP:-}" = DSI-1 ] &&
+-                [ "${BANANA_TOP_ROTATION:-}" = 270 ] &&
+-                BANANAFRONT_DUOLITE_PORTRAIT=1 /usr/bin/bananafront --duo-display-probe >&2; then
+-                echo 'BananaFront (Duo test): native portrait preflight passed' >&2
+-                BANANAFRONT_BIN=/usr/bin/bananafront BANANAFRONT_DUOLITE_PORTRAIT=1                     exec /usr/libexec/banana/run-bananafront "$CORE" "$ROM"
++        if [ -z "$reason" ]; then
++            if [ ! -x /usr/bin/bananafront ] || [ ! -x /usr/libexec/banana/run-bananafront ]; then
++                reason=missing-frontend
++            elif grep -Eq '^[[:space:]]*cheevos_hardcore_mode_enable[[:space:]]*=[[:space:]]*"?true"?([[:space:]]|$)' \
++                    /data/retroarch/retroarch.cfg /data/home/.config/retroarch/retroarch.cfg 2>/dev/null; then
++                reason=hardcore-needs-retroarch
++            elif [ "${BANANA_TOP:-}" != DSI-1 ] || [ "${BANANA_TOP_ROTATION:-}" != 270 ]; then
++                reason=wrong-top-geometry
++            elif [ ! -p "${BANANA_RA_CMD:-}" ]; then
++                reason=missing-top-command-pipe
++            else
++                case "${BANANA_DRM_LEASE_FD:-}" in
++                    ''|*[!0-9]*|0|1|2|0*) reason=missing-top-lease ;;
++                    *) [ -e "/proc/$$/fd/$BANANA_DRM_LEASE_FD" ] || reason=missing-top-lease ;;
++                esac
+             fi
+-            # Once the frontend was started no exit status is retried; a
+-            # second emulator must never replay a session or reuse its saves.
+-            echo 'BananaFront (Duo test) display preflight did not qualify; using RetroArch' >&2
+-        else
+-            echo 'BananaFront (Duo test) does not support this core/configuration; using RetroArch' >&2
+         fi
++        if [ -z "$reason" ]; then
++            if BANANAFRONT_DUOLITE_PORTRAIT=1 /usr/bin/bananafront --duo-display-probe >&2; then
++                echo 'BananaFront (Duo test): leased top portrait preflight passed' >&2
++                BANANAFRONT_BIN=/usr/bin/bananafront BANANAFRONT_DUOLITE_PORTRAIT=1 \
++                    exec /usr/libexec/banana/run-bananafront "$CORE" "$ROM"
++            else
++                reason=top-drm-preflight-failed
++            fi
++        fi
++        # The probe has not started a game. A real frontend exit is never
++        # retried with a second emulator.
++        echo "BananaFront (Duo test): $reason; using RetroArch before game start" >&2
++    elif [ "$selected" = bananafront ]; then
++        echo 'BananaFront: legacy selection is not a Duo opt-in; choose BananaFront (Duo test)' >&2
+     fi
+     exec /usr/libexec/banana/run-retroarch-duolite "$CORE" "$ROM"
+ fi
+--- a/system/rootfs/usr/libexec/banana/run-bananafront
++++ b/system/rootfs/usr/libexec/banana/run-bananafront
+@@ -39,6 +39,10 @@
+     duo_trial=1
+     [ "$(cat /etc/banana/board 2>/dev/null)" = duolite ] &&
+       [ "${BANANA_TOP:-}" = DSI-1 ] && [ "${BANANA_TOP_ROTATION:-}" = 270 ] || exit 69
++    # Do not enter the generic no-lease path: it can darken the other panel.
++    [ -p "${BANANA_RA_CMD:-}" ] || exit 69
++    case "${BANANA_DRM_LEASE_FD:-}" in ''|*[!0-9]*|0|1|2|0*) exit 69 ;; esac
++    [ -e "/proc/$$/fd/$BANANA_DRM_LEASE_FD" ] || exit 69
+     export BANANAFRONT_SHADER= BANANAFRONT_PLANE_SCALE=0 BANANAFRONT_BORDER=off
+     export BANANAFRONT_FLOOR=0 BANANAFRONT_CPUGOV=0 BANANAFRONT_MATCH_RATE=0
+     unset BANANA_FBNEO_DUAL

@@ -1,0 +1,131 @@
+--- a/gfx/drivers_context/drm_ctx.c
++++ b/gfx/drivers_context/drm_ctx.c
+@@ -19,6 +19,9 @@
+  */
+ 
+ #include <stdint.h>
++#include <stdlib.h>
++#include <limits.h>
++#include <sys/socket.h>
+ #include <string.h>
+ #include <unistd.h>
+ #include <math.h>
+@@ -667,13 +670,96 @@
+ 
+ }
+ 
++extern bool banana_final_process_exit;
++
++static int banana_display_fd(const char *key)
++{
++   const char *value = getenv(key);
++   unsigned fd = 0;
++   const unsigned char *p = (const unsigned char*)value;
++   if (!p || !*p)
++      return -1;
++   for (; *p; ++p)
++   {
++      if (*p < '0' || *p > '9' || fd > (INT_MAX - 9u) / 10u)
++         return -1;
++      fd = fd * 10u + (*p - '0');
++   }
++   return fd >= 3 ? (int)fd : -1;
++}
++
++static bool banana_drm_retain_final_frame(gfx_ctx_drm_data_t *drm)
++{
++#ifdef DRM_IOCTL_MODE_CLOSEFB
++   static bool accepted;
++   int sock, lease, type = 0;
++   socklen_t size = sizeof(type);
++   struct stat actual, inherited;
++   drmModeObjectListPtr objects;
++   drmModeCrtcPtr screen;
++   struct drm_fb *own;
++   uint32_t ack[3] = {0x31464244u, 0, 0}; /* DBF1, exact framebuffer ID, guest/reclaimed */
++   unsigned i;
++   bool have_crtc = false, have_connector = false;
++   if (accepted || !banana_final_process_exit || drm->waiting_for_flip || !g_orig_crtc || !drm->bo || g_drm_fd < 0)
++      return false;
++   sock = banana_display_fd("BANANA_DUO_FINAL_FRAME_FD");
++   lease = banana_display_fd("BANANA_DRM_LEASE_FD");
++   if (sock < 64 || lease < 0 || sock == lease ||
++       getsockopt(sock, SOL_SOCKET, SO_TYPE, &type, &size) != 0 || type != SOCK_SEQPACKET ||
++       fstat(g_drm_fd, &actual) != 0 || fstat(lease, &inherited) != 0 ||
++       !S_ISCHR(actual.st_mode) || !S_ISCHR(inherited.st_mode) || actual.st_rdev != inherited.st_rdev)
++      return false;
++   objects = drmModeGetLease(g_drm_fd);
++   if (!objects)
++      return false;
++   if (objects->count >= 3 && objects->count <= 4)
++      for (i = 0; i < objects->count; ++i)
++      {
++         have_crtc |= objects->objects[i] == g_crtc_id;
++         have_connector |= objects->objects[i] == g_connector_id;
++      }
++   drmFree(objects);
++   if (!have_crtc || !have_connector)
++      return false;
++   screen = drmModeGetCrtc(g_drm_fd, g_crtc_id);
++   if (!screen)
++      return false;
++   ack[1] = screen->buffer_id;
++   drmModeFreeCrtc(screen);
++   if (!ack[1] || ack[1] == g_orig_crtc->buffer_id)
++      return false; /* never claim the stale pre-launch frame */
++   own = (struct drm_fb*)gbm_bo_get_user_data(drm->bo);
++   if (!own || !own->fb_id)
++      return false;
++   if (ack[1] == own->fb_id)
++   {
++      if (drmModeCloseFB(g_drm_fd, own->fb_id) != 0)
++         return false;
++      own->fb_id = 0; /* GBM destructor must not remove scanout. KMS releases it after replacement. */
++      ack[2] = 1;
++   }
++   /* A non-guest FB is only accepted by the parent if it is one of that session's F shadow BOs. */
++   if (send(sock, ack, sizeof(ack), MSG_NOSIGNAL | MSG_DONTWAIT) != sizeof(ack))
++      return false;
++   accepted = true;
++   drmModeFreeCrtc(g_orig_crtc);
++   g_orig_crtc = NULL;
++   return true;
++#else
++   (void)drm;
++   return false;
++#endif
++}
++
+ static void free_drm_resources(gfx_ctx_drm_data_t *drm)
+ {
+    if (!drm)
+       return;
+ 
+-   /* Restore original CRTC. */
+-   drm_restore_crtc();
++   /* Restore the normal CRTC unless our verified, completing parent accepts the current frame. */
++   if (!banana_drm_retain_final_frame(drm))
++      drm_restore_crtc();
+ 
+    if (drm->gbm_surface)
+       gbm_surface_destroy(drm->gbm_surface);
+--- a/retroarch.c
++++ b/retroarch.c
+@@ -5844,6 +5844,8 @@
+  * Cleanly exit RetroArch.
+  *
+  **/
++bool banana_final_process_exit = false;
++
+ void main_exit(void *args)
+ {
+    struct rarch_state *p_rarch  = &rarch_st;
+@@ -5853,6 +5855,8 @@
+ #endif
+    settings_t     *settings     = config_get_ptr();
+ 
++   /* Unlike driver reinit/mode switches, this invocation is final. */
++   banana_final_process_exit = true;
+    video_driver_restore_cached(settings);
+ 
+ #if defined(HAVE_GFX_WIDGETS)

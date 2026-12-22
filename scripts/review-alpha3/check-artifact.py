@@ -21,7 +21,11 @@ sp = importlib.util.spec_from_file_location("fileota", HARNESS)
 o = importlib.util.module_from_spec(sp)
 sys.modules[sp.name] = o
 sp.loader.exec_module(o)
-PARENT = "7941f8e55bbf9a9b09139c6c0e058873cf929af3"
+vp = importlib.util.spec_from_file_location("ota_updater", HERE / "verify-ota-updater.py")
+u = importlib.util.module_from_spec(vp)
+vp.loader.exec_module(u)
+PARENT = "2cabe0cdd7d4c7372960a8542e97284b9feccabb"
+SCOPE_LOCK = "scripts/review-alpha3/approved-nonqt-scope.json"
 V2, V3 = "0.8.0-alpha.2", "0.8.0-alpha.3"
 STOCK_OTA = "fa8965665b6d8e409967b59dba42e1fc514d0c5deeb6701839aa7f6bab2faf36"
 STOCK_IMAGE = "3fa03356c9aba291b034a1c5c40cc5a3a9e583ec665f4303b9a5a8dd120bb36f"
@@ -40,15 +44,29 @@ def git(*args):
 
 def source_gate():
     subprocess.run(["git", "-C", ROOT, "merge-base", "--is-ancestor", PARENT, "HEAD"], check=True)
-    changed = git("diff", "--name-only", PARENT, "HEAD", "--").splitlines()
-    o.need(set(changed) <= ALLOWED_CHANGED | {p for p in changed if p.startswith("scripts/review-alpha3/")},
-           "unreviewed runtime/source changes after exact review parent")
+    changed = git("diff", "--no-renames", "--name-only", PARENT, "HEAD", "--").splitlines()
+    scope = json.loads((ROOT / SCOPE_LOCK).read_bytes())
+    o.need(isinstance(scope, dict) and set(scope) == {"baseline", "paths"} and scope["baseline"] == PARENT
+           and isinstance(scope["paths"], dict), "missing exact reviewed non-Qt source scope")
+    o.need(set(changed) == set(scope["paths"]) | {SCOPE_LOCK}, "exact reviewed path scope differs")
+    for path, want in scope["paths"].items():
+        o.need(re.fullmatch(r"[a-zA-Z0-9._+/-]+", path) is not None
+               and not set(path.split("/")) & {"", ".", ".."}
+               and (want is None or isinstance(want, str) and re.fullmatch(r"[a-f0-9]{64}", want)), "invalid approved source entry")
+        if want is None:
+            o.need(path == "overlay/buildroot/patches/retroarch/0009-duolite-n64-scene-pacing-trial.patch"
+                   and not (ROOT / path).exists(), "unreviewed deletion")
+            new_path = path.replace("0009-", "0010-")
+            o.need(git("rev-parse", f"{PARENT}:{path}") == git("rev-parse", f"HEAD:{new_path}"), "N64 patch rename changed bytes")
+        else:
+            f = o.checked_regular(ROOT / path, 4 << 20)
+            o.need(o.digest(f) == want, "approved file bytes changed: " + path)
     board = ROOT / "overlay/buildroot/board/duolite"
     o.need((ROOT / "VERSION").read_text().strip() == V3 == (board / "RELEASE").read_text().strip(),
            "wrong alpha.3 version metadata")
     o.need(o.digest(HARNESS) == "ae9086a79656457b62cb8c5faf0018e410bfb6ab6800456a75e331da94311f26",
            "file-backed harness changed")
-    o.need(not re.search(r"^BR2_PACKAGE_(?:QT6\w*|MKXP\w*|EASYRPG\w*)=y$",
+    o.need(not re.search(r"^BR2_PACKAGE_(?:QT6\w*|MKXP\w*|(?:DUO_)?EASYRPG\w*|(?:DUO_)?KYUHACHI\w*|DUCKSTATION\w*)=y$",
                          (ROOT / "overlay/buildroot/configs/banana_duolite_defconfig").read_text(), re.M),
            "unqualified runtime enabled")
 
@@ -91,14 +109,22 @@ def root_gate(unsquash, baseline, candidate):
             o.need(sq(unsquash, "-cat", root, "etc/banana/" + name) == want, "internal " + name + " mismatch")
     before, after = [paths(unsquash, p / "rootfs.squashfs") for p in (baseline, candidate)]
     o.need(len(before) >= 100 and len(after) >= 100, "incomplete runtime inventories")
-    added = after - before
-    o.need(not added, "unexpected installed runtime paths: " + "; ".join(sorted(added)[:10]))
+    u.reject_boot_runtime_additions(before, after, {"usr/libexec/sftp-server"})
+    target = str(candidate / "rootfs.squashfs")
+    elf = sq(unsquash, "-cat", target, "usr/libexec/sftp-server")
+    o.need(32768 <= len(elf) <= (1<<20) and elf[:6] == b"\x7fELF\x02\x01" and elf[18:20] == b"\xb7\x00",
+           "expected native AArch64 SFTP server ELF")
+    verbose = sq(unsquash, "-ll", target, "usr/libexec/sftp-server").decode()
+    o.need(any(l.startswith("-rwxr-xr-x") and l.endswith("squashfs-root/usr/libexec/sftp-server")
+               and l.split()[1] in {"root/root", "0/0"} for l in verbose.splitlines()),
+           "unexpected installed SFTP ownership or permission bits")
+    subprocess.run(["python3", "-B", ROOT / "tests/test-duolite-sftp-package.py", "--rootfs", target,
+                    "--unsquashfs", str(unsquash)], check=True)
     o.need(not any(re.search(r"(^|/)(libQt6[^/]*|mkxp(?:-z)?|EasyRPG_Player)(?:/|$)", item, re.I)
                    for item in after), "unqualified Qt, MKXP, or EasyRPG runtime was installed")
-    boot1, boot2 = [o.extract_programs(p / "rootfs.squashfs", unsquash, None)
-                    for p in (baseline, candidate)]
-    o.need(boot1 == boot2, "installed updater and boot helper changed")
-    return boot1, len(after)
+    before_programs, after_programs, pins = u.extract_exact_pair(
+        unsquash, baseline / "rootfs.squashfs", candidate / "rootfs.squashfs")
+    return before_programs, after_programs, pins, len(after)
 
 
 def release_assets(dist):
@@ -155,15 +181,39 @@ def source_proof(paths):
         "VERSION", "sources.json", "overlay/buildroot/board/duolite/RELEASE",
         "patches/0008-duolite-pad-test-use-upper-panel.patch",
         "patches/0009-duolite-menu-audio-nonblocking-resume.patch",
+        "patches/0015-duolite-sftp-subsystem.patch",
+        "patches/0016-duolite-ota-check-reader-refresh.patch",
+        "patches/0017-duolite-menu-latency-trace.patch",
+        "patches/0018-duolite-pce-cd-iso-scan.patch",
+        "patches/0019-duolite-gb-dmg-nes-unif-scan.patch",
+        "patches/0020-duolite-verified-game-display-handoff.patch",
+        "patches/0021-duolite-menu-audio-transition.patch",
+        "patches/0022-duolite-independent-home-and-library.patch",
+        "patches/0023-duolite-pce-system-card-picker.patch",
+        "patches/0024-duolite-bananafront-top-lease-routing.patch",
+        "patches/9999-duolite-wifi-scan-id.patch",
+        "patches/9999-duolite-wifi-status.patch",
         "patches/0010-duolite-menu-audio-first-cue-prime.patch",
         "patches/0011-duolite-home-fmenu-integrated-trial.patch",
         "overlay/buildroot/package/banana-nanods/0006-Correct-Nano-DS-pause-and-renderer-labels.patch",
         "overlay/buildroot/patches/libretro-mupen64plus-next/0001-duolite-n64-scene-pacing-trial.patch",
-        "overlay/buildroot/patches/retroarch/0009-duolite-n64-scene-pacing-trial.patch",
+        "overlay/buildroot/patches/retroarch/0009-duolite-ozone-menu-only-trial.patch",
+        "overlay/buildroot/patches/retroarch/0010-duolite-n64-scene-pacing-trial.patch",
+        "overlay/buildroot/patches/retroarch/0011-duolite-gameplay-face-layout.patch",
+        "overlay/buildroot/patches/retroarch/0012-duolite-final-lease-frame.patch",
+        "overlay/buildroot/patches/bananafront/0019-duolite-require-top-lease.patch",
+        "overlay/buildroot/patches/libretro-beetle-pce-fast/0001-duolite-native-single-data-track-iso.patch",
+        "overlay/buildroot/patches/libretro-beetle-pce-fast/0002-duolite-selected-system-card.patch",
+        "scripts/review-alpha3/approved-nonqt-scope.json",
         "overlay/system/rootfs/usr/libexec/banana/run-retroarch-duolite")}
     required = {"source/legal-info/manifest.csv","source/buildroot/Makefile",
                 "source/legal-info/sources/linux-custom/linux-7.3.5.tar.xz",
                 "source/toolchain-runtime/summary.csv"}
+    donor_path = ROOT / "overlay/buildroot/package/banana-sftp-server/banana-sftp-server.hash"
+    donor = dict((line.split()[2], line.split()[1]) for line in donor_path.read_text().splitlines() if line.startswith("sha256 "))
+    legal_pins = {"source/legal-info/sources/banana-sftp-server-10.2p1/openssh-10.2p1.tar.gz": donor["openssh-10.2p1.tar.gz"],
+                  "source/legal-info/licenses/banana-sftp-server-10.2p1/LICENCE": donor["LICENCE"]}
+    required |= legal_pins.keys()
     seen, fixed = set(), set()
     segments = Segments(paths)
     try:
@@ -179,6 +229,9 @@ def source_proof(paths):
                         seen.add(name)
                     if name in required:
                         o.need(member.isreg() and name not in fixed and member.size > 0, "invalid legal source entry: "+name)
+                        if name in legal_pins:
+                            with tar.extractfile(member) as body:
+                                o.need(o.sha_bytes(body.read()) == legal_pins[name], "SFTP legal source bytes changed")
                         fixed.add(name)
             for _ in iter(lambda: gz.read(4<<20), b""): pass
     finally:
@@ -209,7 +262,7 @@ def verify(a):
                "changed official anchor or Duo DTB")
         o.need(native_image(b/"Image") == native_image(c/"Image"), "native boot ABI changed")
         o.need(bparts["rootfs.squashfs"][0] != cparts["rootfs.squashfs"][0], "candidate userspace unchanged")
-        boot, count = root_gate(a.unsquashfs, b, c)
+        boot, candidate_boot, updater_pins, count = root_gate(a.unsquashfs, b, c)
         manifest = json.loads((a.dist / "release-manifest.json").read_bytes())
         o.need(manifest == {"device":"Retroid Pocket Duo Lite","board":"duolite","version":V3,
                "repository":"dj5927/bananaos_duo","port_commit":git("rev-parse","HEAD"),
@@ -223,12 +276,21 @@ def verify(a):
             with tempfile.TemporaryDirectory(prefix=name+"-",dir=t) as case:
                 o.Harness(Path(case),baseline,candidate,V3,cparts,boot,active).verify_cases(download=download,fault=fault)
             print("PASS", name, flush=True)
+        # The existing installed updater must be able to discover/write the new OTA above.
+        # The new updater must also preserve physical-guard behavior and a local rollback.
+        previous_installed = o.Baseline(V3, c)
+        for name, active, fault in (("new_updater_rollback_a", "a", None), ("new_updater_readback_b", "b", "corrupt")):
+            with tempfile.TemporaryDirectory(prefix=name+"-",dir=t) as case:
+                o.Harness(Path(case),previous_installed,stock,V2,bparts,candidate_boot,active).verify_cases(download=False,fault=fault)
+            print("PASS", name, flush=True)
     result = {"state":"artifact_only_qualified", "reviewParent":PARENT, "commit":manifest["port_commit"],
               "baseline":V2, "version":V3, "otaSha256":record[o.archive_name(V3)],
               "imageSha256":cparts["Image"][0], "kernelConfigSha256":CONFIG, "dtbSha256":DTB,
               "board":"duolite", "runtimePaths":count, "actualHardware":False, "publication":False,
               "exactSourceEntries":source_entries,"legalAnchorEntries":legal_entries,
-              "otaUploaded":False, "nextAction":"review-only; not a release"}
+              "otaUploaded":False, "updaterSha256":updater_pins,
+              "sourceScopeSha256":o.digest(ROOT / SCOPE_LOCK), "rollbackWithNewUpdater":True,
+              "nextAction":"review-only; not a release"}
     a.stage.mkdir(mode=0o755)
     for name in [prefix+".img.gz", "release-manifest.json", *sources]:
         os.link(a.dist / name, a.stage / name)

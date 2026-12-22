@@ -1,6 +1,8 @@
 #!/bin/sh
 # Native KMS/GLES scans out GPU buffers; the OS profile rotates the game.
 export BANANA_NATIVE_MENU_ROTATION=1
+# The Ozone-only renderer still checks the exact native portrait profile.
+export BANANA_DUO_OZONE_PORTRAIT_TRIAL="${BANANA_DUO_OZONE_PORTRAIT_TRIAL:-1}"
 # Use the same OS controller mapping as the native input stack, so bindings
 # below use SDL's canonical IDs rather than the raw joystick button order.
 export SDL_GAMECONTROLLERCONFIG_FILE=/usr/share/banana/portmaster/gamecontrollerdb-duolite.txt

@@ -1,0 +1,78 @@
+--- a/src/kms.c
++++ b/src/kms.c
+@@ -12,6 +12,7 @@
+ #define _GNU_SOURCE
+ #include "duo_portrait.h"
+ #include <errno.h>
++#include <limits.h>
+ #include <stdarg.h>
+ #include <fcntl.h>
+ #include <stdio.h>
+@@ -342,10 +343,50 @@
+     else bf_log("kms: FBNeo dual unavailable, keeping the top panel");
+ }
+ 
++/* The stock Duo owner leases connector, CRTC, primary and optionally
++ * one overlay. Refuse an unleased primary/master or a dual-output lease. */
++static bool duo_lease_matches(int fd, uint32_t conn, uint32_t crtc, uint32_t plane)
++{
++    if (!conn || !crtc || !plane || conn==crtc || conn==plane || crtc==plane)
++        return false;
++    drmModeObjectListPtr list=drmModeGetLease(fd);
++    if (!list) return false;
++    const uint32_t n=list->count;
++    unsigned found=0;
++    bool valid=n==3 || n==4;
++    for (uint32_t i=0; valid && i<n; ++i) {
++        const uint32_t id=list->objects[i];
++        if (!id) valid=false;
++        for (uint32_t j=0;j<i;++j)
++            if (id==list->objects[j]) valid=false;
++        if (id==conn) found|=1;
++        else if (id==crtc) found|=2;
++        else if (id==plane) found|=4;
++        else {
++            drmModePlanePtr overlay=drmModeGetPlane(fd,id);
++            valid=valid && overlay && (!overlay->crtc_id || overlay->crtc_id==crtc) &&
++                prop(id,DRM_MODE_OBJECT_PLANE,"type") &&
++                propval(id,DRM_MODE_OBJECT_PLANE,"type")==DRM_PLANE_TYPE_OVERLAY;
++            if (overlay) drmModeFreePlane(overlay);
++        }
++    }
++    drmFree(list);
++    return valid && found==7;
++}
++
+ bool bf_video_open(const bf_video_opts* o)
+ {
+     K.scale = o->scale;
+     const char* l = getenv("BANANA_DRM_LEASE_FD");
++    const char* duo = getenv("BANANAFRONT_DUOLITE_PORTRAIT");
++    const bool duo_only=duo && !strcmp(duo,"1");
++    if (duo_only) {
++        char* end=NULL;
++        errno=0;
++        if (!l || *l<'1' || *l>'9') return false;
++        const long supplied=strtol(l,&end,10);
++        if (errno || *end || supplied<3 || supplied>INT_MAX) return false;
++    }
+     if (l && *l) {
+         K.fd = fcntl(atoi(l), F_DUPFD_CLOEXEC, 3);
+         K.leased = K.fd >= 0;
+@@ -353,11 +394,16 @@
+         close(atoi(l));  // (our copy is enough; the original isn't passed on to anything we start)
+         unsetenv("BANANA_DRM_LEASE_FD");
+     }
++    if (duo_only && !K.leased) { bf_log("kms: no inherited Duo top lease"); return false; }
+     if (K.fd < 0) K.fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+     if (K.fd < 0) { bf_log("kms: /dev/dri/card0: %s", strerror(errno)); return false; }
+     drmSetClientCap(K.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
+     if (drmSetClientCap(K.fd, DRM_CLIENT_CAP_ATOMIC, 1)) { bf_log("kms: no atomic modesetting"); return false; }
+     if (!pick_panel(o)) return false;
++    if (duo_only && (!K.duo270 || !duo_lease_matches(K.fd,K.conn,K.crtc,K.plane))) {
++        bf_log("kms: lease does not match the single Duo top connector, CRTC and primary plane");
++        return false;
++    }
+     if (K.duo270) {
+         if (K.mode.hdisplay!=1080 || K.mode.vdisplay!=1920) {
+             bf_log("kms: unsupported Duo top panel mode");

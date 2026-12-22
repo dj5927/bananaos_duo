@@ -1,0 +1,280 @@
+--- a/system/rootfs/usr/libexec/banana/update
++++ b/system/rootfs/usr/libexec/banana/update
+@@ -288,6 +288,8 @@
+     echo "update $PV written to slot $TO; restart to run it"
+     ;;
+ check)
++    manual=0
++    [ "$BOARD" != duolite ] || [ "$2" = --daily ] || manual=1
+     if [ "$2" = --daily ]; then
+         # Wi-Fi's hook, when it connects: only with Settings' "Check once a day" on, and a day since the last answer
+         [ "$(conf_get update_daily off)" = on ] || exit 0
+@@ -296,25 +298,48 @@
+     fi
+     mkdir -p $UPDATES $RUN 2>/dev/null
+     exec 8> $RUN/update-check.lock
+-    flock -n 8 || { echo "update: a check is already running" >&2; exit 1; }
+-    pre=$(conf_get update_prerelease on)
++    preset=$(conf_get update_prerelease on)
++    preceding=$(field attempt)
++    if ! flock -n 8; then
++        # Join an in-flight remote result for this exact check context.
++        [ "$manual" = 1 ] || { echo "update: a check is already running" >&2; exit 1; }
++        flock 8 || { echo "update: couldn't wait for the current check" >&2; exit 1; }
++        if [ "$(field attempt)" != "$preceding" ] && [ "$(field check_source)" = network ] &&
++           [ "$(field board)" = "$BOARD" ] && [ "$(field current)" = "$VERSION" ] &&
++           [ "$(field prerelease_setting)" = "$preset" ] && [ "$(lastchan)" = "$CHANNEL" ]; then
++            cat "$CHECK"
++            [ "$(field state)" != error ]
++            exit $?
++        fi
++    fi
++    pre=$preset
+     # (the beta channel's builds are all test versions: counted whatever Test versions says)
+     [ $CHANNEL = beta ] && pre=on
+     feed=$UPDATES/.feed.json; etag=$UPDATES/.feed.etag; hdr=$RUN/update-feed.hdr
+     [ "$BOARD" != duolite ] || { feed=$UPDATES/.feed-duolite.json; etag=$UPDATES/.feed-duolite.etag; }
+     [ $CHANNEL = beta ] && { feed=$UPDATES/.feed-beta.json; etag=$UPDATES/.feed-beta.etag; }
+     now=$(date +%s); fetched=$(num "$(field fetched)"); checked=$(num "$(field checked)"); err=
+-    [ "$(lastchan)" = $CHANNEL ] || fetched=     # the other channel's list: asked again
++    attempt="$now-$$"; check_source=cache; code=; rc=; previous=0
++    if [ "$(lastchan)" = "$CHANNEL" ]; then
++        if [ "$BOARD" != duolite ] || { [ "$(field board)" = "$BOARD" ] && [ "$(field current)" = "$VERSION" ] &&
++             [ "$(field prerelease_setting)" = "$preset" ]; }; then
++            previous=1
++        fi
++    else
++        fetched=     # the other channel's list: asked again
++    fi
+     # GitHub answers 60 questions an hour from one address without an account (a whole household's, behind one
+     # router; an unchanged list's 304 counts too when there is no account): the list fetched less than 5 minutes ago
+-    # is used again, and otherwise it is asked for with its ETag (a 304 is a few hundred bytes, not the 80 KB list)
++    # is reused by automatic checks, not when the Duo user explicitly asks. Its ETag still allows a real 304.
+     age=$(( now - ${fetched:-0} ))
+-    if [ -s "$feed" ] && [ -n "$fetched" ] && [ $age -ge 0 ] && [ $age -lt ${BANANA_UPDATE_REUSE:-300} ]; then
++    if [ "$manual" = 0 ] && [ -s "$feed" ] && [ -n "$fetched" ] && [ $age -ge 0 ] && [ $age -lt ${BANANA_UPDATE_REUSE:-300} ]; then
+         :
+     else
+         set -- -H "Accept: application/vnd.github+json" -H "User-Agent: BananaOS/${VERSION:-dev} ($BOARD)" -D "$hdr" -o "$feed.new" -w '%{http_code}'
++        check_source=network
++        [ "$BOARD" != duolite ] || set -- "$@" --max-time 30 -H "Cache-Control: no-cache"
+         [ -s "$feed" ] && [ -s "$etag" ] && set -- "$@" -H "If-None-Match: $(cat "$etag")"
+-        rm -f "$feed.new"
++        rm -f "$feed.new" "$hdr"
+         code=$(net $CURL $AUTH $BANANA_UPDATE_CURL "$@" "$FEED"); rc=$?
+         code=$(printf '%s' "$code" | tail -c 3)     # (a second try: both tries' codes)
+         if [ $rc != 0 ]; then
+@@ -323,20 +348,46 @@
+             case $code in
+             000|200)   # (000: a file:// feed)
+                 if [ -s "$feed.new" ]; then
+-                    mv -f "$feed.new" "$feed"
+-                    sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "$hdr" 2>/dev/null | tr -d '\r' > "$etag"
+-                    fetched=$now
++                    if [ "$BOARD" = duolite ] && ! awk '
++                        /[^[:space:]]/ { if (!seen++ && $0 !~ /^[[:space:]]*\[/) bad=1; last=$0 }
++                        END { exit (bad || last !~ /\][[:space:]]*$/) }
++                    ' "$feed.new"; then
++                        err="$SRC returned an invalid release list"
++                    elif mv -f "$feed.new" "$feed"; then
++                        sed -n 's/^[Ee][Tt][Aa][Gg]: *//p' "$hdr" 2>/dev/null | tr -d '\r' > "$etag"
++                        fetched=$now
++                    else
++                        err="the release list couldn't be saved"
++                    fi
+                 else
+                     err="$SRC's answer was empty"
+                 fi ;;
+-            304) fetched=$now ;;
+-            401) err="the beta server refused the password: enter it again in Settings > System > Updates > Update > Beta channel"
++            304)
++                if [ "$BOARD" != duolite ] || { [ -s "$feed" ] && [ -s "$etag" ]; }; then
++                    fetched=$now
++                else
++                    err="$SRC returned HTTP 304 without a cached release list"
++                fi ;;
++            401) if [ "$BOARD" = duolite ]; then err="$SRC answered HTTP 401"
++                 else err="the beta server refused the password: enter it again in Settings > System > Updates > Update > Beta channel"; fi
+                  [ $CHANNEL = beta ] && rm -f $BETA $CHOSEN ;;     # (a wrong password isn't kept)
+             403|429)
+-                reset=$(sed -n 's/^[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *//p' "$hdr" 2>/dev/null | tr -d '\r')
+-                at=; [ -n "$reset" ] && at=$(date -d "@$reset" '+%H:%M' 2>/dev/null)
+-                err="GitHub's limit of 60 checks an hour from this network was reached: try again ${at:+after $at}"
+-                [ -n "$at" ] || err="${err}in an hour" ;;
++                if [ "$BOARD" = duolite ]; then
++                    remaining=$(awk 'tolower($1) == "x-ratelimit-remaining:" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null | tail -n 1)
++                    retry=$(awk 'tolower($1) == "retry-after:" { gsub(/\r/, "", $2); print $2 }' "$hdr" 2>/dev/null | tail -n 1)
++                    if [ "$code" = 429 ] || [ "$remaining" = 0 ] || [ -n "$retry" ]; then
++                        err="$SRC temporarily limited checks (HTTP $code)"
++                        retry=$(num "$retry")
++                        [ -z "$retry" ] || err="$err: retry in $retry seconds"
++                    else
++                        err="$SRC refused the release request (HTTP $code)"
++                    fi
++                else
++                    reset=$(sed -n 's/^[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *//p' "$hdr" 2>/dev/null | tr -d '\r')
++                    at=; [ -n "$reset" ] && at=$(date -d "@$reset" '+%H:%M' 2>/dev/null)
++                    err="GitHub's limit of 60 checks an hour from this network was reached: try again ${at:+after $at}"
++                    [ -n "$at" ] || err="${err}in an hour"
++                fi ;;
+             *) err="$SRC answered HTTP $code" ;;
+             esac
+         fi
+@@ -346,13 +397,21 @@
+         # what was found the last time stays (the Update row keeps saying a version is out); checked isn't moved,
+         # so the next Wi-Fi connection tries again
+         { printf 'state=error\nerror=%s\nboard=%s\ncurrent=%s\nprerelease_setting=%s\nchannel=%s\n' "$err" "$BOARD" "$VERSION" "$(conf_get update_prerelease on)" $CHANNEL
+-          [ -n "$checked" ] && printf 'checked=%s\n' "$checked"
+-          [ -n "$fetched" ] && printf 'fetched=%s\n' "$fetched"
+-          [ "$(lastchan)" = $CHANNEL ] &&      # (what the other channel found doesn't count)
++          [ "$BOARD" != duolite ] || printf 'attempted=%s\nattempt=%s\ncheck_source=%s\nhttp_code=%s\ncurl_code=%s\n' "$now" "$attempt" "$check_source" "$(num "$code")" "$(num "$rc")"
++          if [ "$BOARD" != duolite ] || [ "$previous" = 1 ]; then
++              [ -n "$checked" ] && printf 'checked=%s\n' "$checked"
++              [ -n "$fetched" ] && printf 'fetched=%s\n' "$fetched"
++          fi
++          [ "$previous" = 1 ] &&      # (what the other channel found doesn't count)
+           awk -F= '$1 == "state" && $2 != "error" { print "last_state=" $2; next }
+               $1 ~ /^(last_state|latest|tag|prerelease|file|url|size|sums|notes)$/' $CHECK 2>/dev/null
+           :
+-        } > $CHECK.new && mv -f $CHECK.new $CHECK
++        } > $CHECK.new && mv -f $CHECK.new $CHECK || {
++            if [ "$BOARD" = duolite ]; then
++                echo "update: couldn't save the failed check ($err)" >&2
++                exit 1
++            fi
++        }
+         cat $CHECK
+         echo "update: $err" >&2
+         exit 1
+@@ -360,7 +419,8 @@
+     # the releases' names, assets and notes, newest first. grep -o takes each wanted "key": value pair out of the
+     # JSON as it comes, whatever its layout: a quote inside a string is \" there, so the notes can't fake a key
+     grep -oE '"(tag_name|draft|prerelease|size|browser_download_url|body)": *("([^"\\]|\\.)*"|true|false|[0-9]+)' "$feed" |
+-    awk -v board="$BOARD" -v cur="${VERSION:-0}" -v pre="$pre" -v now="$now" -v fetched="$fetched" -v chan=$CHANNEL -v preset="$(conf_get update_prerelease on)" '
++    awk -v board="$BOARD" -v cur="${VERSION:-0}" -v pre="$pre" -v now="$now" -v fetched="$fetched" -v chan=$CHANNEL -v preset="$preset" \
++        -v attempt="$attempt" -v origin="$check_source" -v http="$(num "$code")" -v curl="$(num "$rc")" '
+     # versions as 0.4.10 > 0.4.9, and 0.5.0-beta.1 < 0.5.0
+     function vcmp(a, b,   x, y, n, m, i, pa, pb, k) {
+         sub(/^v/, "", a); sub(/^v/, "", b)
+@@ -435,6 +495,7 @@
+         if (chan == "beta" && index(cur, "-") == 0 && k && vcmp(substr(bkey, 1, k - 1), cur) == 0) c = cur "-beta.1"
+         state = best == "" ? "none" : vcmp(bkey, c) > 0 ? "newer" : "current"
+         printf "state=%s\nchecked=%s\nfetched=%s\nboard=%s\ncurrent=%s\nprerelease_setting=%s\nchannel=%s\n", state, now, fetched, board, cur, preset, chan
++        if (board == "duolite") printf "attempted=%s\nattempt=%s\ncheck_source=%s\nhttp_code=%s\ncurl_code=%s\n", now, attempt, origin, http, curl
+         if (best != "") printf "latest=%s\ntag=%s\nprerelease=%d\nfile=%s\nurl=%s\nsize=%s\nsums=%s\nnotes=%s\n", bver, best, bpre, bpkg, burl, bsize + 0, bsums, bnotes
+         printf "skipped_other_board=%d\nskipped_prerelease=%d\nskipped_no_sums=%d\n", wrong, skippedpre, nosums
+     }' > $CHECK.new && mv -f $CHECK.new $CHECK || { echo "update: can't write $CHECK" >&2; exit 1; }
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -211,9 +211,15 @@
+ 	// ---- palette: ROCKNIXDS Pixel's (RndsUI.cpp darkPal / lightPal), the colours this screen uses (settings_draw.h) ---
+ 	// Update's row: a download going on, a newer version the last check found, or how many update packages wait in
+ 	// banana/updates on the card ("" for none); looked at once every 2 s at most (the list is drawn on every change)
+-	static const char* updateCheckName() { const char* f = getenv("BANANA_UPDATE_FEED"); return f && *f ? "/.check" : "/.check-ko512"; }
++	static const char* updateCheckName(const std::string& board)
++	{
++		// The Duo Lite updater writes .check; the RG Korean feed uses its own file.
++		const char* f = getenv("BANANA_UPDATE_FEED");
++		return board == "duolite" || (f && *f) ? "/.check" : "/.check-ko512";
++	}
+ 	static bool privateBetaEnabled() { const char* f = getenv("BANANA_UPDATE_BETA_FEED"); return f && *f; }
+-	static std::string updatesWaiting(const std::string& updates, const std::string& run, const std::string& running)
++	static std::string updatesWaiting(const std::string& updates, const std::string& run, const std::string& running,
++		const std::string& board, const std::string& data)
+ 	{
+ 		static time_t at = 0;
+ 		static std::string v;
+@@ -226,17 +232,22 @@
+ 			std::ifstream(run + "/update-download.pid") >> pid;
+ 			if (pid > 0 && kill(pid, 0) == 0 && sscanf(readLine(run + "/update-download").c_str(), "downloading %lld %lld", &a, &t) == 2 && t > 0)
+ 				return v = "Downloading " + std::to_string((int)(a * 100 / t)) + "%";
+-			std::string state, last, current, latest;
+-			std::ifstream f(updates + updateCheckName());
++			std::string state, last, current, latest, resultBoard, resultPre, channel;
++			std::ifstream f(updates + updateCheckName(board));
+ 			for (std::string ln; std::getline(f, ln);)
+ 			{
+ 				if (ln.compare(0, 6, "state=") == 0) state = ln.substr(6);
+ 				else if (ln.compare(0, 11, "last_state=") == 0) last = ln.substr(11);
+ 				else if (ln.compare(0, 8, "current=") == 0) current = ln.substr(8);
+ 				else if (ln.compare(0, 7, "latest=") == 0) latest = ln.substr(7);
++				else if (ln.compare(0, 6, "board=") == 0) resultBoard = ln.substr(6);
++				else if (ln.compare(0, 19, "prerelease_setting=") == 0) resultPre = ln.substr(19);
++				else if (ln.compare(0, 8, "channel=") == 0) channel = ln.substr(8);
+ 			}
+ 			// (a check made by the version before an update isn't this one's)
+-			if ((state == "newer" || (state == "error" && last == "newer")) && !latest.empty() && (running.empty() || current == running))
++			const bool matches = board != "duolite" || (resultBoard == board && channel == "github" &&
++				resultPre == getConfValue(data + "/settings.conf", "update_prerelease", "on"));
++			if (matches && (state == "newer" || (state == "error" && last == "newer")) && !latest.empty() && (running.empty() || current == running))
+ 				return v = latest + " available";
+ 		}
+ 		int n = 0;
+@@ -4596,7 +4607,7 @@
+ 			}
+ 			else if (it.kind == Item::PAGE && it.key == "network") { AsNamed named(*this, wstat.connected); v = wstat.connected ? fit(wstat.ssid, true, 19, 300) : (wifiOn() ? "Choose" : ""); nameValue = wstat.connected; }
+ 			else if (it.kind == Item::PAGE && it.key == "bt_devices") v = btRow();
+-			else if (it.kind == Item::PAGE && (it.key == "update" || it.key == "sys_updates")) v = updatesWaiting(updatesDir, runDir, version);	// (and on its page's row)
++			else if (it.kind == Item::PAGE && (it.key == "update" || it.key == "sys_updates")) v = updatesWaiting(updatesDir, runDir, version, board, data);	// (and on its page's row)
+ 			else if (it.kind == Item::PAGE && it.key == "ssh_password") v = access((data + "/ssh/password.hash").c_str(), F_OK) == 0 ? "Password set" : "Not set";
+ 			else if (it.kind == Item::PAGE && it.key == "share_account") v = fit(shareUser(), true, 19, 300);
+ 			else if (it.kind == Item::PAGE && it.key == "ssh_password") v = access((data + "/ssh/password.hash").c_str(), F_OK) == 0 ? "Password set" : "Not set";
+@@ -5789,7 +5800,7 @@
+ 	void Settings::readOnline()
+ 	{
+ 		Online o;
+-		std::ifstream f(updatesDir + updateCheckName());
++		std::ifstream f(updatesDir + updateCheckName(board));
+ 		for (std::string ln; std::getline(f, ln);)
+ 		{
+ 			size_t eq = ln.find('=');
+@@ -5923,7 +5934,14 @@
+ 		std::string out;
+ 		if (!checkJob.take(out)) return false;
+ 		readOnline();
+-		if (online.state.empty()) message = trim(out).empty() ? "The check didn't answer." : trim(out);
++		if (board == "duolite" && out.compare(0, 6, "state=") != 0 && out.find("\nstate=") == std::string::npos)
++		{
++			// A failure before .check could be saved must not display the old "up to date" result.
++			if (!online.state.empty() && online.state != "error") online.lastState = online.state;
++			online.state = "error";
++			online.error = out.empty() ? "The check didn't answer" : trim(out.compare(0, 7, "update:") == 0 ? out.substr(7) : out).substr(0, 240);
++		}
++		else if (online.state.empty()) message = trim(out).empty() ? "The check didn't answer." : trim(out);
+ 		usel = 0; utop = 0;
+ 		return true;
+ 	}
+@@ -6802,7 +6820,13 @@
+ 		std::string found;
+ 		if (!applying && !updated)
+ 		{
+-			if (onlineNewer()) found = online.pre ? "Newest for the " + handheld + ": " + online.latest + " (a test version)" : "Newest for the " + handheld + ": " + online.latest;
++			if (board == "duolite" && online.state == "error")
++			{
++				found = "The check failed";
++				if (!online.latest.empty()) found += " · Last successful check: " + online.latest;
++				else if (online.lastState == "none") found += " · Last successful check: no matching release";
++			}
++			else if (onlineNewer()) found = online.pre ? "Newest for the " + handheld + ": " + online.latest + " (a test version)" : "Newest for the " + handheld + ": " + online.latest;
+ 			else if (online.state == "current") found = "Up to date: " + online.latest + " is the newest for the " + handheld;
+ 			else if (online.state == "none") found = "No release for the " + handheld + " yet";
+ 			else if (online.state == "error") found = "The check failed";
+@@ -6820,7 +6844,7 @@
+ 			else if (downloading) help = "Downloading to banana/updates on the card. B goes back and the download carries on (this page shows how far it is); A cancels it, and the next Download carries on from where it stopped.";
+ 			else if (failedDl) help = "The download failed: " + dlLine.substr(8) + ".";
+ 			else if (!message.empty()) help = message;
+-			else if (online.state == "error") help = "The check failed: " + online.error + ".";
++			else if (online.state == "error") help = "The check failed: " + online.error + (board == "duolite" ? ". X checks again." : ".");
+ 			else if (onlineNewer() && onlinePkg() >= 0) help = "Downloaded and checked against the release's SHA-256. A, then A again, writes it to the other slot; this version stays as it is until the restart.";
+ 			else if (onlineNewer())
+ 			{
+@@ -6828,6 +6852,9 @@
+ 				notes = online.notes;
+ 			}
+ 			else if (online.state == "current") help = "This handheld has the newest version. A checks again.";
++			else if (board == "duolite" && online.state == "none")
++				help = online.preSetting == "on" ? "GitHub reports no matching Duo Lite OTA with a checksum. X checks again."
++					: "No stable Duo Lite update. To include alpha builds, enable Test versions in System > Updates, then check again.";
+ 			else if (online.state == "none" && betaOn()) help = "The beta server has no test build for this handheld.";
+ 			else if (online.state == "none") help = "GitHub has no release for this handheld. With Settings > System > Updates > Test versions left out, only stable versions count, and there are none yet.";
+ 			else if (betaOn()) help = "A asks the beta server (bananaos-cfw.dev, Wi-Fi needed) whether a newer test build is out for this handheld. Nothing is downloaded until you choose Download.";
