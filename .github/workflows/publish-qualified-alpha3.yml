@@ -1,0 +1,57 @@
+name: Publish qualified Duo Lite alpha.3 OTA
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-duolite-alpha3
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-qualified-nonqt'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the exact qualified alpha.3 artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: duolite-alpha3-qualified-ota-source-review
+          path: ota-review
+          repository: dj5927/bananaos_duo
+          run-id: 51032568456
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the sealed OTA and corresponding sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ota-review
+          target=banana-duolite-0.8.0-alpha.3.update.tar
+          test -s "$target"
+          test -s release-manifest.json
+          test -s qualification.json
+          sha256sum --strict -c SHA256SUMS-duolite.txt
+          target_sha="$(sha256sum "$target" | cut -d' ' -f1)"
+          jq -e --arg sha "$target_sha" '.otaSha256 == $sha and .rollbackWithNewUpdater == true and .publication == false' qualification.json
+      - name: Publish the OTA as a prerelease through GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v0.8.0-alpha.3
+          TARGET: 72e92e057ac41af2475317b87664a9360d0747f0
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace its assets." >&2
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to move or reuse it." >&2
+            exit 1
+          fi
+          gh release create "$TAG" ota-review/* \
+            --target "$TARGET" \
+            --title "BananaOS Duo Lite $TAG 테스트 OTA" \
+            --notes "Alpha.3 qualified OTA for Retroid Pocket Duo Lite. The exact action-built OTA passed the alpha.2-to-alpha.3 A/B update qualification. Install it through Settings > System > Updates. This is a prerelease; see the repository status and release manifest for limits." \
+            --prerelease
