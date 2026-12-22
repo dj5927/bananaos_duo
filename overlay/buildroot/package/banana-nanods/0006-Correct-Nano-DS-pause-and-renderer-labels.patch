@@ -1,0 +1,101 @@
+--- /dev/null
++++ b/src/frontend/sdl/banana_branding.h
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <string_view>
++namespace banana {
++inline constexpr const char* nano_title(bool duo, bool lower) {
++  return duo ? (lower ? "Nano DS (Bottom)" : "Nano DS")
++             : (lower ? "RG DS Core (Bottom)" : "RG DS Core");
++}
++inline constexpr const char* nano_renderer(std::string_view active, bool ko) {
++  if (active == "adreno") return ko ? "소프트웨어 3D / Adreno 화면 출력" : "Software 3D / Adreno KMS";
++  if (active == "mali") return "Vulkan 3D (libMali)";
++  if (active == "fallback") return ko ? "소프트웨어 3D (Vulkan 대체)" : "Software 3D (Vulkan fallback)";
++  if (active == "panfrost") return ko ? "소프트웨어 3D (Panfrost)" : "Software 3D (Panfrost)";
++  return ko ? "렌더러 정보 없음" : "Renderer not reported";
++}
++inline constexpr const char* nano_version_title = "Nano DS (RG DS Core)";
++} // namespace banana
+--- a/src/frontend/sdl/main.cpp
++++ b/src/frontend/sdl/main.cpp
+@@ -41,6 +41,7 @@
+ #include "lid.h"
+ #include "rgds_frontend_ui.hpp"
+ #include "banana_menu.h"
++#include "banana_branding.h"
+ #include "banana_frame_metrics.h"
+ #include "banana_integer_panel.h"
+ static bool banana_restart = false;
+@@ -1023,8 +1024,8 @@
+     display2.set_grid_strength(vs.linear ? 0.0 : vs.grid_s);
+     display.set_integer_scale(vs.int_scale);
+     display2.set_integer_scale(vs.int_scale);
+-    if (!display.open("RG DS Core", vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 0, vs.upper_display) ||
+-        !display2.open("RG DS Core (Bottom)", vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 1,
++    if (!display.open(banana::nano_title(duo_top != 0, false), vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 0, vs.upper_display) ||
++        !display2.open(banana::nano_title(duo_top != 0, true), vs.scale, vs.fullscreen, vs.linear, vs.vsync, vs.layout, 1,
+                        vs.lower_display))
+       return false;
+     // The SDL renderer fallback silently ignores rotation: fail closed rather
+@@ -1209,7 +1210,7 @@
+     else if (arg("--cheevos-badges")) cli.set("cheevos.badges", argv[++i]);
+     else if (arg("--cheevos-list")) cli.set("cheevos.list", argv[++i]);
+     else if (flag("--version")) {
+-      std::printf("RG DS Core %s (%s)\n", kDsperateVersion, kDsperateCommit);
++      std::printf("%s %s (%s)\n", banana::nano_version_title, kDsperateVersion, kDsperateCommit);
+       return 0;
+     } else if (flag("--help")) {
+       std::fputs(kUsage, stderr);
+--- a/src/frontend/sdl/banana_menu.h
++++ b/src/frontend/sdl/banana_menu.h
+@@ -18,6 +18,7 @@
+ #include <unistd.h>
+ #include <vector>
+ #include "banana_settings.h"
++#include "banana_branding.h"
+ #include "banana_system_volume.h"
+ 
+ namespace banana {
+@@ -501,6 +502,8 @@
+ inline void Menu::top(const Paint& p){
+   constexpr unsigned white=0xf2f4f8, soft=0xc8d7e3, blue=0x19364b, edge=0xeef3fd;
+   p.box(0,0,640,480,0x151622);
++  const char* gpu=std::getenv("BANANA_DSCORE_GPU_ACTIVE");
++  const auto route=std::string("Nano DS / ")+nano_renderer(gpu?gpu:"",ko);
+   std::time_t now=std::time(nullptr);std::tm tm{};char date[40]{};
+   if(localtime_r(&now,&tm))std::strftime(date,sizeof date,"%m/%d %H:%M",&tm);
+   p.text(454,1,162,39,date,white,19,true);
+@@ -517,11 +520,7 @@
+     const std::string detail=s.key=="video.panel_filter"?tr("Nearest uses SDL. LCD adds a light scanline effect.","최근접은 SDL 출력 · LCD는 실선 효과"):
+         s.key=="video.rga_scaling"?tr("Nearest filtering uses SDL instead.","최근접 필터에서는 SDL로 출력해요."):s.help;
+     p.text(49,346,540,39,detail,soft,15);
+-    const char* gpu=std::getenv("BANANA_DSCORE_GPU_ACTIVE");
+-    const bool mali=gpu&&!std::strcmp(gpu,"mali"), fallback=gpu&&!std::strcmp(gpu,"fallback");
+-    auto route=std::string(std::getenv("BANANA_NANODS_DUOLITE_ROTATION")?"Software 3D / Adreno KMS":
+-                         mali?"Vulkan 3D (libMali)":fallback?"Software 3D (Vulkan fallback)":"Software 3D (Panfrost)");
+-    p.text(49,400,540,29,"DSCore / "+route+" / "+output_name,soft,16);
++    p.text(49,400,540,29,route+" / "+output_name,soft,16);
+ 
+     return;
+   }
+@@ -538,6 +537,7 @@
+   }
+   p.card(51,66,113,29,0xeef2fa,0xb3c3dc);
+   p.text(54,65,106,31,tr("Paused","일시 정지"),0x192337,18,true);
++  p.text(177,65,409,31,route,soft,16);
+   p.text(51,117,538,49,title,white,31);
+   p.box(51,175,536,2,0x5f849c);
+   const auto mins=played_ms/60000;
+@@ -552,8 +552,8 @@
+   const auto n=std::to_string(hotkey_slot+1);
+   const std::array<const char*,6> keys{"F / HOME","F + R2","F + L2","F + R1","F + L1","F + START"};
+   const std::array<std::string,6> help{tr("Open this menu","이 메뉴 열기"),
+-    ko?"슬롯 "+n+" 저장":"Save slot "+n, ko?"슬롯 "+n+" 불러오기":"Load slot "+n,
+-    tr("Toggle fast-forward","빨리감기 켜기 / 끄기"),tr("Toggle speed display","속도 표시 켜기 / 끄기"),tr("Quit game","게임 종료")};
++    tr("Toggle fast-forward","빨리감기 켜기 / 끄기"),tr("Toggle speed display","속도 표시 켜기 / 끄기"),
++    ko?"슬롯 "+n+" 저장":"Save slot "+n, ko?"슬롯 "+n+" 불러오기":"Load slot "+n,tr("Quit game","게임 종료")};
+   for(int i=0;i<6;++i){
+     const bool right=i==5; const int y=283+(right?0:i)*31;
+     const int x=right?350:51, badge=right?121:134, detail=right?483:209, end=(right||i==0)?(right?587:340):587;

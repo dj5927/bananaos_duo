@@ -1,0 +1,57 @@
+--- a/ui/src/sound.cpp
++++ b/ui/src/sound.cpp
+@@ -6,6 +6,7 @@
+ #include <cstring>
+ #ifdef BANANA_ALSA
+ #include <alsa/asoundlib.h>
++#include "menu_pcm_recovery.h"
+ #include <sys/stat.h>
+ #endif
+ 
+@@ -281,6 +282,7 @@
+ 			}
+ 			else if (tail > 0) tail--;
+ 			auto progress = std::chrono::steady_clock::now();
++			bool retriedSuspend = false;
+ 			while (frames > 0)
+ 			{
+ 				snd_pcm_sframes_t w = snd_pcm_writei(pcm, p, (snd_pcm_uframes_t)frames);
+@@ -296,7 +298,14 @@
+ 					snd_pcm_wait(pcm, 20);
+ 					continue;
+ 				}
+-				if (w < 0) { if (snd_pcm_recover(pcm, (int)w, 1) < 0) { closeDev(); cur = under = nullptr; break; } continue; }
++				if (w < 0)
++				{
++					if (recoverMenuPcm((int)w, retriedSuspend, [&] { return snd_pcm_prepare(pcm); },
++					                   [&](int e) { return snd_pcm_recover(pcm, e, 1); }) < 0)
++					{ closeDev(); cur = under = nullptr; break; }
++					continue;
++				}
++				retriedSuspend = false;
+ 				frames -= w; p += w * openCh; progress = std::chrono::steady_clock::now();
+ 			}
+ 		}
+diff --git a/ui/src/menu_pcm_recovery.h b/ui/src/menu_pcm_recovery.h
+new file mode 100644
+--- /dev/null
++++ b/ui/src/menu_pcm_recovery.h
+@@ -0,0 +1,18 @@
++#pragma once
++#include <cerrno>
++
++namespace banana
++{
++	// The menu's PCM is a disposable, exclusive playback stream. Restore its
++	// outer ALSA conversion chain instead of entering alsa-lib's unbounded
++	// one-second ESTRPIPE resume loop. At most one prepare before a write
++	// makes progress: if a device stays suspended, release it.
++	template<class Prepare, class Recover>
++	inline int recoverMenuPcm(int error, bool& retriedSuspend, Prepare prepare, Recover recover)
++	{
++		if (error != -ESTRPIPE) return recover(error);
++		if (retriedSuspend) return error;
++		retriedSuspend = true;
++		return prepare();
++	}
++}

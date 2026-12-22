@@ -1,0 +1,271 @@
+--- a/ui/src/sound.cpp
++++ b/ui/src/sound.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #ifdef BANANA_ALSA
+ #include <alsa/asoundlib.h>
+@@ -78,6 +79,8 @@
+ 
+ 	Sound::Sound(const std::string& dir)
+ 	{
++		const char* setting = std::getenv("BANANA_MENU_AUDIO_TRACE");
++		trace = setting && std::strcmp(setting, "1") == 0;
+ 		reload(dir);
+ 		th = std::thread([this] { run(); });
+ 	}
+@@ -129,17 +132,37 @@
+ 			auto it = clips.find(name);
+ 			if (it == clips.end()) return;
+ 			queued = it->second;
++			if (trace) queuedAt = std::chrono::steady_clock::now();
+ 			closeAfterQueued = closeAfter;
+ 		}
+ 		cv.notify_all();
+ 	}
+ 
++	void Sound::prime()
++	{
++#ifdef BANANA_ALSA
++		if (!enabled) return;
++		{
++			std::lock_guard<std::mutex> l(m);
++			if (closeNow || priming || queued) return;
++			// Share the loaded format of the normal directional cue without
++			// playing any of its samples or changing volume/route.
++			auto it = clips.find("scroll");
++			if (it == clips.end()) it = clips.find("select");
++			if (it == clips.end()) return;
++			priming = it->second;
++		}
++		cv.notify_all();
++#endif
++	}
++
+ 	void Sound::release(bool wait)
+ 	{
+ 		{
+ 			std::lock_guard<std::mutex> l(m);
+ 			closeNow = true;
+ 			queued.reset();
++			priming.reset();
+ 		}
+ 		cv.notify_all();
+ 		if (!wait) return;
+@@ -167,13 +190,41 @@
+ 		snd_pcm_t* pcm = nullptr;
+ 		int openRate = 0, openCh = 0;
+ 		std::vector<int16_t> silence;
+-		auto closeDev = [&] { if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); pcm = nullptr; } };
++		bool warmOnly = false, markFirst = false;
++		std::chrono::steady_clock::time_point warmUntil, firstRequest;
++		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(1200);
++		auto closeDev = [&] {
++			if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); pcm = nullptr; }
++			warmOnly = markFirst = false;
++		};
+ 		// Where sound plays (speakers or headphones) is bananad's /run/banana/asound.conf, which it replaces when the
+ 		// jack changes. alsa-lib reads its configuration once per process (a file it loaded through a hook, as
+ 		// /etc/asound.conf is, isn't looked at again), so a change means: close, forget the configuration, open again.
+ 		auto routeId = [] { struct stat st; return stat("/run/banana/asound.conf", &st) ? 0LL : (long long)st.st_ino * 1000003LL + st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec; };
+ 		long long routeLoaded = routeId();
+ 		int routeCheck = 0;
++		auto millis = [](auto dt) { return std::chrono::duration_cast<std::chrono::milliseconds>(dt).count(); };
++		auto openDev = [&](const Clip& c, const char* reason) {
++			if (long long r = routeId(); r != routeLoaded) { snd_config_update_free_global(); routeLoaded = r; }
++			const auto start = std::chrono::steady_clock::now();
++			const int opened = snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
++			const auto setup = std::chrono::steady_clock::now();
++			const int rc = opened < 0 ? opened : snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE,
++				SND_PCM_ACCESS_RW_INTERLEAVED, c.channels, c.rate, 1, 30000);
++			if (trace)
++				std::fprintf(stderr, "menu-audio %s open_ms=%lld setup_ms=%lld rc=%d\n", reason,
++					(long long)millis(setup - start),
++					(long long)millis(std::chrono::steady_clock::now() - setup), rc);
++			if (rc < 0)
++			{
++				if (opened >= 0) snd_pcm_close(pcm);
++				pcm = nullptr;
++				return false;
++			}
++			openRate = c.rate; openCh = c.channels;
++			silence.assign((size_t)(openRate / 100) * openCh, 0);
++			return true;
++		};
+ 		std::shared_ptr<const Clip> cur;
+ 		size_t at = 0;			// cur's next frame
+ 		// the sound cur cut in on, when cur is a launch's last cue (the cartridge's click): played on under it to its end
+@@ -191,10 +242,10 @@
+ 		auto lastSound = std::chrono::steady_clock::now();
+ 		for (;;)
+ 		{
+-			std::shared_ptr<const Clip> next;
++			std::shared_ptr<const Clip> next, warm;
+ 			{
+ 				std::unique_lock<std::mutex> l(m);
+-				if (!pcm) cv.wait(l, [this] { return stop || closeNow || queued; });	// closed: nothing to do
++				if (!pcm) cv.wait(l, [this] { return stop || closeNow || queued || priming; });	// closed: nothing to do
+ 				if (stop) break;
+ 				if (closeNow)	// a game is starting: the device closed, after the sound still playing (the chime)
+ 				{
+@@ -202,7 +253,12 @@
+ 					else { closeDev(); cur = under = nullptr; tail = -1; closeAfter = closing = false; closeNow = false; continue; }
+ 				}
+ 				next = std::move(queued);
+-				if (next) { closeAfter = closeAfterQueued; tail = -1; }
++				warm = std::move(priming);
++				if (next) {
++					closeAfter = closeAfterQueued;
++					tail = -1;
++					if (trace) firstRequest = queuedAt;
++				}
+ 			}
+ 			if (!next && !cur && !under && tail == 0)
+ 			{
+@@ -222,25 +278,33 @@
+ 				if (keep) { under = cur; underAt = at; }
+ 				else under = nullptr;
+ 				if (pcm && (openRate != c.rate || openCh != c.channels)) closeDev();
+-				if (!pcm)
+-				{
+-					if (long long r = routeId(); r != routeLoaded) { snd_config_update_free_global(); routeLoaded = r; }
+-					if (snd_pcm_open(&pcm, "default", SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK) < 0) { pcm = nullptr; continue; }
+-					if (snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, c.channels, c.rate, 1, 30000) < 0)
+-					{
+-						snd_pcm_close(pcm); pcm = nullptr; continue;
+-					}
+-					openRate = c.rate; openCh = c.channels;
+-					silence.assign((size_t)(openRate / 100) * openCh, 0);
+-				}
++				const bool first = !pcm || warmOnly;
++				if (!pcm && !openDev(c, "first-cue")) continue;
++				markFirst = trace && first;
++				warmOnly = false;
+ 				cur = std::move(next);
+ 				at = 0;
+ 				lastSound = now;
+ 			}
+-			else if (!cur && !under && now - lastSound >= QUIET) { closeDev(); continue; }
++			else if (warm && !pcm)
++			{
++				if (!openDev(*warm, "prime")) continue;
++				warmOnly = true;
++				warmUntil = std::chrono::steady_clock::now() + PRIME_WINDOW;
++			}
++			else if (!cur && !under && (warmOnly ? now >= warmUntil : now - lastSound >= QUIET))
++			{ closeDev(); continue; }
+ 			// the jack changed while the stream runs (every 250 ms): the next sound opens where sound plays now
+ 			if (++routeCheck >= 25) { routeCheck = 0; if (routeId() != routeLoaded) { closeDev(); cur = under = nullptr; continue; } }
++			// A game may have requested release while ALSA was opening.
++			// Before emitting any prime samples, return to the release path.
++			if (warmOnly)
++			{
++				std::lock_guard<std::mutex> l(m);
++				if (closeNow || stop) continue;
++			}
+ 			// the next 10 ms: the sound's, or silence
++			const bool writingCue = bool(cur || under);
+ 			const int16_t* p = silence.data();
+ 			std::shared_ptr<const Clip> playing;	// keep the samples alive until snd_pcm_writei returns
+ 			snd_pcm_sframes_t frames = (snd_pcm_sframes_t)(silence.size() / openCh);
+@@ -300,12 +364,24 @@
+ 				}
+ 				if (w < 0)
+ 				{
+-					if (recoverMenuPcm((int)w, retriedSuspend, [&] { return snd_pcm_prepare(pcm); },
++					if (recoverMenuPcm((int)w, retriedSuspend, [&] {
++						const auto started = std::chrono::steady_clock::now();
++						const int rc = snd_pcm_prepare(pcm);
++						if (trace) std::fprintf(stderr, "menu-audio resume_prepare_ms=%lld rc=%d\n",
++							(long long)millis(std::chrono::steady_clock::now() - started), rc);
++						return rc;
++					},
+ 					                   [&](int e) { return snd_pcm_recover(pcm, e, 1); }) < 0)
+ 					{ closeDev(); cur = under = nullptr; break; }
+ 					continue;
+ 				}
+ 				retriedSuspend = false;
++				if (markFirst && writingCue)
++				{
++					std::fprintf(stderr, "menu-audio first-cue accepted_ms=%lld (not speaker latency)\n",
++						(long long)millis(std::chrono::steady_clock::now() - firstRequest));
++					markFirst = false;
++				}
+ 				frames -= w; p += w * openCh; progress = std::chrono::steady_clock::now();
+ 			}
+ 		}
+--- a/ui/src/sound.h
++++ b/ui/src/sound.h
+@@ -10,6 +10,7 @@
+ // own sounds (playBase), whichever theme is chosen.
+ #include <atomic>
+ #include <condition_variable>
++#include <chrono>
+ #include <cstdint>
+ #include <map>
+ #include <memory>
+@@ -27,6 +28,7 @@
+ 		~Sound();
+ 		void play(const std::string& name, bool closeAfter = false);	// closeAfter: the device closed once it has played
+ 		void playBase(const std::string& name) { play("base:" + name); }	// the menu's own sound, not the theme's
++		void prime(); // Bounded silence on the audio worker; never queues a cue.
+ 		void reload(const std::string& dir);	// the theme's sounds again (rnds::themeFiles: the theme changed)
+ 		// close the device now (a game is starting); wait: until it is closed, else the close goes on in the sound thread
+ 		// (a game opening the device meanwhile waits in the kernel for it, while everything before its open goes on)
+@@ -41,6 +43,9 @@
+ 		std::mutex m;
+ 		std::condition_variable cv;
+ 		std::shared_ptr<const Clip> queued;
++		std::shared_ptr<const Clip> priming;
++		std::chrono::steady_clock::time_point queuedAt;
++		bool trace = false;
+ 		bool stop = false, closeNow = false, closeAfterQueued = false;
+ 		void run();
+ 	};
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3440,6 +3440,8 @@
+ 	FrameStats fstat;
+ 	ClockBoost boost;
+ 	sound.enabled = settings["sounds"] != "off"; sound.gain = settings["sounds"] == "quiet" ? 0.4f : 1.0f;
++	const char* primeAudio = std::getenv("BANANA_DUOLITE_MENU_AUDIO_PRIME");
++	const bool duoMenuPrime = primeAudio && std::strcmp(primeAudio, "1") == 0 && banana::detectBoard() == "duolite";
+ 	// (a library's cue is a launch animation's: its sound the last before the game, so the device closes once it has played)
+ 	lib.onCue = [&sound](const std::string& n) { sound.play(n, true); };
+ 
+@@ -5299,6 +5301,8 @@
+ 		else applyColors("after the game");
+ 		be.invalidate();
+ 		input.open(o.touch, disp.width(), disp.height(), disp.width(0));
++		const bool retryPort = nativePort && panel && pid > 0 && secs < 8 && WIFEXITED(status) && WEXITSTATUS(status) != 0;
++		if (duoMenuPrime && disp.isOpen() && !retryPort) sound.prime();
+ 		bottomIdle.setOwned(false, nowMs());	// the game session is over: the menu keeps the bottom screen awake
+ 		std::lock_guard<std::mutex> l(worker.uiLock);
+ 		if (!pspTool) {
+@@ -5372,7 +5376,7 @@
+ 		// natural exit or deliberate quit (the supervisor returns zero).
+ 		// EasyEMU can fail before starting a renderer (network/config/ROM).
+ 		// Never retry these failures with both screens released.
+-		return nativePort && panel && pid>0 && secs<8 && WIFEXITED(status) && WEXITSTATUS(status)!=0;
++		return retryPort;
+ 	};
+ 	auto runGame=[&](int game) {
+ 		if (lib.systemOf(game).id == "psp" && lib.gameAt(game).path == "banana:psp-xmb") {
+@@ -5807,7 +5811,13 @@
+ 					if (c == SIGTERM) shuttingDown = true;
+ 					// after a wake: the kernel has the panels showing our buffers again; a redraw brings the clock and
+ 					// the battery up to date (no modeset: that would run the panels' power-on sequence once more)
+-					if (c == SIGUSR1) { bottomIdle.activity(nowMs()); std::lock_guard<std::mutex> l(worker.uiLock); be.invalidate(); ui->dataChanged(); dirty = true; batteryDue = true; }
++					if (c == SIGUSR1)
++					{
++						if (duoMenuPrime && disp.isOpen()) sound.prime();
++						bottomIdle.activity(nowMs());
++						std::lock_guard<std::mutex> l(worker.uiLock);
++						be.invalidate(); ui->dataChanged(); dirty = true; batteryDue = true;
++					}
+ 					if (c == SIGUSR2 && readOsd()) dirty = true;
+ 				}
+ 			}

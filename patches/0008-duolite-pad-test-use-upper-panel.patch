@@ -1,0 +1,69 @@
+--- a/ui/src/settings_gamepad.cpp
++++ b/ui/src/settings_gamepad.cpp
+@@ -315,14 +315,17 @@
+ 		const bool directional = gamepadView == PAD_DIRECTION_HOLD;
+ 		const bool editing = gamepadView == PAD_OPTIONS && gamepadHaveRaw && gamepadCanSave;
+ 		be->beginScreen(0);
+-		box("screen", false, 0, 0, 640, 480);
+-		line("Analog sticks", 24, 24, 592, 28, p.ink);
++		// On Duo Lite the upper panel is wider than the 4:3 lower panel.
++		// Expand the two cards, not the square stick plots or touch coordinates.
++		const float upper = topWidth(), cardW = (upper - 64) * .5f;
++		box("screen", false, 0, 0, upper, 480);
++		line("Analog sticks", 24, 24, upper - 48, 28, p.ink);
+ 		line(directional ? "Raw direction for calibration" : editing ? "Preview of unsaved settings" : "Live output sent to games",
+-		     25, 61, 590, 17, p.muted);
++		     25, 61, upper - 50, 17, p.muted);
+ 		for (int i = 0; i < 2; ++i) {
+-			const float x = i ? 332 : 20, cx = x + 144, cy = 256, half = 85;
+-			box("slot", false, x, 104, 288, 323);
+-			centered(i ? "Right stick" : "Left stick", x, 127, 288, 22, p.ink);
++			const float x = 20 + i * (cardW + 24), cx = x + cardW / 2, cy = 256, half = 85;
++			box("slot", false, x, 104, cardW, 323);
++			centered(i ? "Right stick" : "Left stick", x, 127, cardW, 22, p.ink);
+ 			rect(cx - half - 2, cy - half - 2, 174, 174, p.edge);
+ 			rect(cx - half, cy - half, 170, 170, p.screenBg);
+ 			if (editing) {
+@@ -348,10 +351,10 @@
+ 				rect(cx + dx - 6, cy + dy - 6, 13, 13, p.accent);
+ 				char buf[44];
+ 				snprintf(buf, sizeof buf, "X %+d%%    Y %+d%%", v[0] * 100 / kFull, v[1] * 100 / kFull);
+-				centered(buf, x, 367, 288, 20, p.ink);
+-			} else centered("No stick detected", x, 368, 288, 17, p.muted);
++				centered(buf, x, 367, cardW, 20, p.ink);
++			} else centered("No stick detected", x, 368, cardW, 17, p.muted);
+ 		}
+-		if (!gamepadNotice.empty()) line(gamepadNotice, 24, 447, 592, 16, p.accent);
++		if (!gamepadNotice.empty()) line(gamepadNotice, 24, 447, upper - 48, 16, p.accent);
+ 		be->endScreen();
+ 
+ 		be->beginScreen(1);
+--- a/ui/tests/settings-layout-test.cpp
++++ b/ui/tests/settings-layout-test.cpp
+@@ -77,6 +77,26 @@
+                     else assert(pixels==bottomReference[i]);
+                     if(height==480 && wide) save(be,dir+"/install-"+std::to_string(i));
+                 }
++                // The Analog Sticks view uses the active upper width; plots stay square.
++                // The lower Pad Test and its touch mapping are deliberately unchanged.
++                ui.renderGamepad();
++                auto rgbAt = [&](int screen, int x, int y) { return be.pixels(screen)[(size_t)y*be.width(screen)+x]; };
++                auto pt = [&](float x) { return (int)std::lround(x*scale); };
++                const float uw=top/scale, cw=(uw-64)*.5f;
++                for (const float x : {20 + cw/2, 44 + cw*1.5f}) {
++                    const auto field=rgbAt(0,pt(x+18),pt(195));
++                    assert(field==rgbAt(0,pt(x-18),pt(195)));
++                    assert(field==rgbAt(0,pt(x+62),pt(195)));
++                    assert(field!=rgbAt(0,pt(x+86),pt(195)));
++                    assert(field!=rgbAt(0,pt(x-86),pt(195)));
++                    assert(field==rgbAt(0,pt(x+18),pt(256-65)));
++                    assert(field!=rgbAt(0,pt(x+18),pt(256-86)));
++                }
++                assert(rgbAt(0,pt(2),pt(3))==rgbAt(0,top-pt(2),pt(3)));
++                std::vector<uint32_t> gamepadBottom(be.pixels(1),be.pixels(1)+(size_t)bottom*height);
++                if(!wide) bottomReference.push_back(gamepadBottom);
++                else assert(gamepadBottom==bottomReference.back());
++                if(height==960 && wide) save(be,dir+"/duo-pad-test");
+                 ui.renderCard("Welcome", "Duo Lite",196,30); centered(be,scale);
+                 be.beginScreen(1);
+                 assert(std::abs(be.layoutWidth(scale)-640)<0.01f);
