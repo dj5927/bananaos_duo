@@ -1,0 +1,55 @@
+name: Duo Lite alpha.3 EasyRPG package-only qualification
+on:
+  push:
+    branches: ['review/duolite-alpha3-artifact-only']
+    paths: ['.github/workflows/easyrpg-package-qa.yml']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: duolite-alpha3-artifact-only
+  cancel-in-progress: false
+jobs:
+  package-only:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha3-artifact-only'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Require finished stock baseline and cache save
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api repos/dj5927/bananaos_duo/actions/runs/50960948317 |
+            jq -e '.status=="completed" and .conclusion=="success" and .head_sha=="2cabe0cdd7d4c7372960a8542e97284b9feccabb" and .head_branch=="review/duolite-alpha3-artifact-only"'
+          gh api repos/dj5927/bananaos_duo/actions/jobs/157325702431 |
+            jq -e '.run_id==50960948317 and .conclusion=="success" and any(.steps[]; (.name|startswith("Post Restore downloads and compiler cache")) and .conclusion=="success")'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            build/work/native-dl/*/*.tar.*
+            build/work/native-dl/*/*.zip
+            build/work/native-ccache
+          key: duolite-${{ runner.os }}-easyrpg-package-ed73856b
+          restore-keys: duolite-${{ runner.os }}-
+      - name: Cold source-built package, corresponding sources and functional ARM replay
+        env:
+          EASYRPG_PACKAGE_QA: 'ed73856baf109d320370a62574f3c6bba4d87716'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+          bash scripts/review-easyrpg/package-qa.sh
+          {
+            echo '### Package-only result (no firmware, publication or physical claim)'
+            echo '```'
+            cat build/work/easyrpg-qa/receipt.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
