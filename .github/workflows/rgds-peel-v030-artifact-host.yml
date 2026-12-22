@@ -69,7 +69,7 @@ jobs:
             "$RUNNER_TEMP/peel-artifact/banana-$BOARD-0.8.0.39.update.tar" "$RUNNER_TEMP" "$BOARD"
           ota="$RUNNER_TEMP/peel-artifact/banana-$BOARD-0.8.0.39.update.tar"
           root="$RUNNER_TEMP/peel-readback.squashfs"
-          tar -xOf "$ota" "banana-$BOARD-0.8.0.39/rootfs.squashfs" >"$root"
+          tar -xOf "$ota" "banana-$BOARD-0.8.0.39.update/rootfs.squashfs" >"$root"
           unsquashfs -cat "$root" "$launcher" | cmp - "deployment/$launcher"
           test "$(unsquashfs -cat "$root" etc/banana/version)" = '0.8.0.39'
           test "$(unsquashfs -cat "$root" etc/banana/board)" = "$BOARD"
