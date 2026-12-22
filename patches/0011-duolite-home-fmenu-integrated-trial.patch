@@ -1,0 +1,1377 @@
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <cerrno>
+ #include <cmath>
++#include <chrono>
+ #include <cstdarg>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -146,8 +147,8 @@
+ 	void Display::freeBuf(Buf& b)
+ 	{
+ 		if (b.map) munmap(b.map, b.size);
+-		if (b.fb) drmModeRmFB(fd, b.fb);
+-		if (b.handle) { drm_mode_destroy_dumb d = {}; d.handle = b.handle; drmIoctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d); }
++		if (b.fb && fd >= 0) drmModeRmFB(fd, b.fb);
++		if (b.handle && fd >= 0) { drm_mode_destroy_dumb d = {}; d.handle = b.handle; drmIoctl(fd, DRM_IOCTL_MODE_DESTROY_DUMB, &d); }
+ 		b = Buf();
+ 	}
+ 
+@@ -411,7 +412,7 @@
+ 
+ 	void Display::restore()
+ 	{
+-		if (fd < 0) return;
++		if (fd < 0 || originalReturnPending || !leaveHome(true)) return;
+ 		drmSetMaster(fd);
+ 		if (leased < 0) planesUpright(fd);
+ 		for (auto& panel : p) panel.transformedValid[0] = panel.transformedValid[1] = false;
+@@ -424,7 +425,7 @@
+ 	// bookkeeping reset so the menu's next present() writes a full frame into the hidden buffer and flips to it
+ 	void Display::blank()
+ 	{
+-		if (fd < 0) return;
++		if (fd < 0 || originalReturnPending || !leaveHome(true)) return;
+ 		for (int s = 0; s < 2; s++)
+ 		{
+ 			if (panelLeased(s)) continue;
+@@ -458,6 +459,7 @@
+ 
+ 	std::string Display::setColors(const ScreenColors& c)
+ 	{
++		if (!leaveHome(true)) return "home flip did not drain";
+ 		colors = c;
+ 		return applyColors(leased >= 0 ? leased : 0);
+ 	}
+@@ -516,12 +518,95 @@
+ 		return r == 0 ? "" : std::string("setting the table: ") + strerror(e);
+ 	}
+ 
++    void Display::originalMenu(bool on)
++    {
++        // No original menu may inherit a Home cookie or enter mid-return.
++        if (on && (originalReturnPending || !leaveHome(true))) return;
++        menuOwnsLeased = on;
++        if (!on || !isolateOriginalMenu || fd < 0 || leased != 0 || duoLeased ||
++            originalPanel.buf[0].fb)
++            return;
++        // RA may restore the pre-launch FB by *ID*. Writing F-menu pixels to
++        // either of the normal menu buffers changes what that ID will show.
++        auto& top = p[0];
++        originalPanel = Panel();
++        originalPanel.rotation = top.rotation;
++        originalPanel.width = top.width;
++        originalPanel.height = top.height;
++        if (!makeBuf(originalPanel.buf[0], top.width, top.height) ||
++            !makeBuf(originalPanel.buf[1], top.width, top.height)) {
++            displayLog("F menu: isolated buffers unavailable; using legacy hand-off");
++            discardOriginalMenuBuffers();
++            isolateOriginalMenu = false;
++        }
++    }
++
++    void Display::discardOriginalMenuBuffers()
++    {
++        for (auto& b : originalPanel.buf)
++            freeBuf(b);
++        originalPanel = Panel();
++    }
++
++    bool Display::reclaimAfterOriginalMenu()
++    {
++        if (fd < 0 || leased != 0 || duoLeased || menuOwnsLeased || flipPending() || homeActive || originalReturnPending ||
++            rpgFd >= 0 || !singleLessee || !isolatedOriginalPresented ||
++            drmIsMaster(fd) != 1)
++            return false;
++        // The launcher is reaped, but only the kernel can confirm that a
++        // descendant or another holder is not still keeping the old lease.
++        drmModeLesseeListPtr roster = drmModeListLessees(fd);
++        if (!roster)
++            return false;
++        const bool released = std::find(roster->lessees, roster->lessees + roster->count,
++               singleLessee) == roster->lessees + roster->count;
++        drmFree(roster);
++        if (!released)
++            return false;
++        originalReturnPending = true;
++        originalReturnSubmitted = 0;
++        for (unsigned s=0;s<2;++s) {
++            p[s].missed[0] = p[s].missed[1] = Damage{0,0,canvasW[s],H};
++            p[s].transformedValid[0] = p[s].transformedValid[1] = false;
++        }
++        leased = -1;
++        singleLessee = leasedPrimary = leasedOverlay = 0;
++        // Never modeset the continuously owned lower panel here. Its old
++        // framebuffer stays scanned out until the freshly rendered Home flip.
++        return true;
++    }
++
++    bool Display::finishOriginalReturn()
++    {
++        if (!originalReturnPending || originalReturnSubmitted != 3u || flipPending() ||
++            homeActive || leased >= 0 || duoLeased || menuOwnsLeased)
++            return false;
++        discardOriginalMenuBuffers();
++        originalReturnPending = false;
++        originalReturnSubmitted = 0;
++        isolateOriginalMenu = isolatedOriginalPresented = false;
++        return true;
++    }
++
+ 	void Display::close()
+ 	{
+ 		rpgMenuClose();
+ 		if (fd < 0) return;
+-		for (auto& pn : p) { freeBuf(pn.buf[0]); freeBuf(pn.buf[1]); }
+-		::close(fd);	// (a lease ends with its lessor's master)
++        const bool drained = leaveHome(true);
++        if (!drained || isolatedOriginalPresented) {
++            // Revoke ownership before unmapping a queued Home BO or a shadow
++            // F buffer that may still be active on a failed return.
++            ::close(fd);
++            fd = -1;
++            homeFlip.resetAfterModeset(false,{0,0},{},true);
++            homeActive = false;
++        }
++        discardOriginalMenuBuffers();
++        isolateOriginalMenu = isolatedOriginalPresented = originalReturnPending = false;
++        singleLessee = originalReturnSubmitted = 0;
++        for (auto& pn : p) { freeBuf(pn.buf[0]); freeBuf(pn.buf[1]); }
++		if (fd >= 0) ::close(fd);	// (a lease ends with its lessor's master)
+ 		fd = -1;
+ 		pending = 0;
+ 		leased = -1;
+@@ -530,70 +615,166 @@
+ 		leasedPrimary=leasedOverlay=0;
+ 	}
+ 
++    void Display::copyPanel(int s, Panel& pn, int back, const uint32_t* pixels, Damage d, bool homeDamageTrial)
++    {
++		d.x0 = std::max(d.x0, 0); d.y0 = std::max(d.y0, 0);
++		int sw = canvasW[s];
++		d.x1 = std::min(d.x1, sw); d.y1 = std::min(d.y1, H);
++		if (d.empty()) return;
++		Buf& bf = pn.buf[back];
++		// only the columns that changed: the scanout buffer is uncached, every byte written costs
++		size_t n = (size_t)(d.x1 - d.x0) * 4;
++		const bool fitted = pn.rotation || pn.width != sw || pn.height != H;
++		if (fitted && s == softScreen)
++		{
++			pn.transformedValid[back] = false;
++			static thread_local std::vector<uint32_t> corrected;
++			corrected.resize((size_t)sw * H);
++			for (int y = 0; y < H; y++)
++				softTable.row(corrected.data() + (size_t)y * sw, pixels + (size_t)y * sw, sw);
++			fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, corrected.data(), sw, H);
++		}
++		else if (fitted)
++		{
++			const ScanoutRect changed{d.x0, d.y0, d.x1, d.y1};
++			// Keep the flip order and two-buffer damage history unchanged.
++			const bool partial = homeDamageTrial && s == 0 && leased < 0 &&
++				pn.rotation == 270 && pn.transformedValid[back];
++			fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, pixels, sw, H,
++				partial ? &changed : nullptr);
++			pn.transformedValid[back] = true;
++		}
++		else if (s == softScreen)
++		{
++			// (the screen without the colour table, corrected here: a row at a time into cached memory, then copied out
++			// as before, the scanout buffer being uncached)
++			static thread_local std::vector<uint32_t> row;
++			row.resize((size_t)sw);
++			for (int y = d.y0; y < d.y1; y++)
++			{
++				softTable.row(row.data(), pixels + (size_t)y * sw + d.x0, d.x1 - d.x0);
++				memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, row.data(), n);
++			}
++		}
++		else
++			for (int y = d.y0; y < d.y1; y++)
++				memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, pixels + (size_t)y * sw + d.x0, n);
++    }
++
++    bool Display::homeAvailable() const
++    {
++        return fd >= 0 && masterAtOpen && !homeDisabled && leased < 0 && !duoLeased &&
++            !menuOwnsLeased && !originalReturnPending && rpgFd < 0 &&
++            !lightWaiting && p[0].rotation == 270 && p[0].crtc && p[1].crtc && p[0].crtc != p[1].crtc;
++    }
++    bool Display::homeCanDraw() const
++    {
++        return homeAvailable() && !pending && (!homeActive ||
++            (homeFlip.mode() == HomeFlipScheduler<Damage>::Mode::independent &&
++             (!homeFlip.pending(0) || !homeFlip.pending(1))));
++    }
++    bool Display::homeHasWork() const
++    {
++        return homeActive && homeCanDraw() &&
++            ((!homeFlip.pending(0) && homeFlip.deferred(0)) ||
++             (!homeFlip.pending(1) && homeFlip.deferred(1)));
++    }
++    bool Display::leaveHome(bool wait)
++    {
++        if (!homeActive) return true;
++        homeFlip.beginHandoff();
++        auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(250);
++        while (wait && !homeFlip.drained() && std::chrono::steady_clock::now()<until) {
++            pollfd pf={fd,POLLIN,0};
++            int r=poll(&pf,1,10);
++            if (r>0 && (pf.revents&POLLIN)) handleEvents();
++            else if(r<0 && errno!=EINTR) break;
++        }
++        if (!homeFlip.drained()) {
++            if (wait) {
++                homeDisabled=true;
++                displayLog("independent Home flip drain timed out; no modeset or buffer reuse");
++            }
++            return false;
++        }
++        for (int i=0;i<2;++i) {
++            p[i].front=static_cast<int>(homeFlip.front(i));
++            p[i].missed[0]=p[i].missed[1]=Damage{0,0,canvasW[i],H};
++            p[i].transformedValid[0]=p[i].transformedValid[1]=false;
++        }
++        homeActive=false;
++        return true;
++    }
++    bool Display::presentHome(const uint32_t* const screens[2], const Damage dmg[2], bool partial)
++    {
++        submitted=false;
++        if (!homeAvailable() || pending) return false;
++        if (!homeActive) {
++            if (!homeFlip.resetAfterModeset(true,{static_cast<unsigned>(p[0].front),static_cast<unsigned>(p[1].front)},
++                  {Damage{0,0,canvasW[0],H},Damage{0,0,canvasW[1],H}})) return false;
++            homeActive=true;
++        }
++        homeFlip.stage(0,dmg[0]); homeFlip.stage(1,dmg[1]);
++        using Flip = HomeFlipScheduler<Damage>;
++        const auto r=homeFlip.present([&](const Flip::Plan& q) {
++            copyPanel(q.panel,p[q.panel],q.back,screens[q.panel],q.damage,partial);
++        }, [&](const Flip::Plan& q) {
++            errno=0;
++            int rc=drmModePageFlip(fd,p[q.panel].crtc,p[q.panel].buf[q.back].fb,
++                                   DRM_MODE_PAGE_FLIP_EVENT,reinterpret_cast<void*>(static_cast<uintptr_t>(q.ticket)));
++            if (!rc) { submitted=true; return 0; }
++            const int e=errnoOf(rc);
++            return e ? e : EIO;
++        });
++        if (r==Flip::Result::requiresDrain) {
++            homeDisabled=true;
++            ++failedFlips;
++            displayLog("independent Home submission refused; reverting only after queued flips drain");
++        }
++        return submitted;
++    }
++
+ 	bool Display::present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial)
+ 	{
+ 		submitted = false;
+-		if (fd < 0 || pending) return false;
++		if (fd < 0 || pending || !leaveHome(false)) return false;
+ 		bool any = false;
++        const bool returning = originalReturnPending;
++        const bool original = menuOwnsLeased && isolateOriginalMenu && leased == 0 &&
++            originalPanel.buf[0].fb && originalPanel.buf[1].fb;
++        if (returning) originalReturnSubmitted = 0;
+ 		for (int s = 0; s < 2; s++)
+ 		{
+-			if (panelLeased(s)) continue;	// a game draws there
+-			Panel& pn = p[s];
++			if (panelLeased(s) || (original && s != 0)) continue;
++			Panel& pn = original ? originalPanel : p[s];
+ 			// the hidden buffer missed what changed since it was shown: this frame's part and the last frame's
+ 			int back = pn.front ^ 1;
+ 			Damage d = dmg[s];
+ 			d.add(pn.missed[back]);
+ 			pn.missed[back] = Damage();
+-			d.x0 = std::max(d.x0, 0); d.y0 = std::max(d.y0, 0);
+-			int sw = canvasW[s];
+-			d.x1 = std::min(d.x1, sw); d.y1 = std::min(d.y1, H);
+-			if (d.empty()) continue;
+-			Buf& bf = pn.buf[back];
+-			// only the columns that changed: the scanout buffer is uncached, every byte written costs
+-			size_t n = (size_t)(d.x1 - d.x0) * 4;
+-			const bool fitted = pn.rotation || pn.width != sw || pn.height != H;
+-			if (fitted && s == softScreen)
+-			{
+-				pn.transformedValid[back] = false;
+-				static thread_local std::vector<uint32_t> corrected;
+-				corrected.resize((size_t)sw * H);
+-				for (int y = 0; y < H; y++)
+-					softTable.row(corrected.data() + (size_t)y * sw, screens[s] + (size_t)y * sw, sw);
+-				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, corrected.data(), sw, H);
+-			}
+-			else if (fitted)
+-			{
+-				const ScanoutRect changed{d.x0, d.y0, d.x1, d.y1};
+-				// Keep the flip order and two-buffer damage history unchanged.
+-				const bool partial = homeDamageTrial && s == 0 && leased < 0 &&
+-					pn.rotation == 270 && pn.transformedValid[back];
+-				fitScanout(bf.map, bf.pitch, pn.width, pn.height, pn.rotation, screens[s], sw, H,
+-					partial ? &changed : nullptr);
+-				pn.transformedValid[back] = true;
+-			}
+-			else if (s == softScreen)
+-			{
+-				// (the screen without the colour table, corrected here: a row at a time into cached memory, then copied out
+-				// as before, the scanout buffer being uncached)
+-				static thread_local std::vector<uint32_t> row;
+-				row.resize((size_t)sw);
+-				for (int y = d.y0; y < d.y1; y++)
+-				{
+-					softTable.row(row.data(), screens[s] + (size_t)y * sw + d.x0, d.x1 - d.x0);
+-					memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, row.data(), n);
+-				}
+-			}
+-			else
+-				for (int y = d.y0; y < d.y1; y++)
+-					memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, screens[s] + (size_t)y * sw + d.x0, n);
++            d.x0 = std::max(d.x0, 0); d.y0 = std::max(d.y0, 0);
++            d.x1 = std::min(d.x1, canvasW[s]); d.y1 = std::min(d.y1, H);
++            if (d.empty()) continue;
++            copyPanel(s,pn,back,screens[s],d,homeDamageTrial);
++            const Buf& bf=pn.buf[back];
+ 			pn.missed[pn.front].add(dmg[s]);	// the buffer going hidden misses this frame (and a repaint asked for: colours)
+-			if (drmModePageFlip(fd, pn.crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
++			if (drmModePageFlip(fd, p[s].crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
+ 			{
+ 				pending++;
+ 				pn.front = back;
+ 				any = true;
+ 				submitted = true;
++                if (original) isolatedOriginalPresented = true;
++                if (returning) originalReturnSubmitted |= 1u<<s;
+ 			}
++            else if (returning)
++            {
++                // Both paired flags must be accepted before retaining KMS.
++                // Never mix an in-flight return flip with a fallback modeset.
++                ++failedFlips;
++                pn.missed[back].add(d);
++                pn.transformedValid[back] = false;
++            }
+ 			else
+ 			{
+ 				// no flip (lost master, a modeset in the way): put the buffer up directly. The master taken again first:
+@@ -604,7 +785,10 @@
+ 				pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 				drmSetMaster(fd);
+ 				if (!setCrtc(s, bf.fb, "flip fallback")) failedSets++;
+-				else submitted = true;
++				else {
++                    submitted = true;
++                    if (original) isolatedOriginalPresented = true;
++                }
+ 				pn.front = back;
+ 			}
+ 		}
+@@ -615,9 +799,30 @@
+ 	{
+ 		if (fd < 0) return;
+ 		drmEventContext ev = {};
+-		ev.version = 2;
+-		ev.page_flip_handler = flipDone;
+-		drmHandleEvent(fd, &ev);
++        ev.version = 3;
++        // DRM user_data is opaque: never dereference an independent cookie.
++        // Thread-local owner is used only during this synchronous dispatch.
++        static thread_local Display* dispatch=nullptr;
++        Display* previous=dispatch;
++        dispatch=this;
++        static const auto route=+[](int fd, unsigned, unsigned, unsigned, unsigned crtc, void* data) {
++            Display* owner=dispatch;
++            if(!owner || owner->fd!=fd) return;
++            if (data==&owner->pending || data==&owner->lightWaiting) {
++                flipDone(fd,0,0,0,data);
++                return;
++            }
++            const uint64_t cookie=reinterpret_cast<uintptr_t>(data);
++            const unsigned lane=(cookie&3u)-1u;
++            if (owner->homeActive && lane<2 && (!crtc || crtc==owner->p[lane].crtc))
++                owner->homeFlip.completed(lane,cookie);
++        };
++        ev.page_flip_handler2=route;
++        ev.page_flip_handler=[](int fd, unsigned f, unsigned s, unsigned us, void* data) {
++            route(fd,f,s,us,0,data);
++        };
++        drmHandleEvent(fd, &ev);
++        dispatch=previous;
+ 	}
+ 
+ 	// the display controller's interrupts so far (/proc/interrupts: fe040000.vop, all CPUs), -1 if not found
+@@ -644,7 +849,7 @@
+ 
+ 	long Display::stormCheck()
+ 	{
+-		if (fd < 0 || leased >= 0) return -1;
++		if (fd < 0 || leased >= 0 || originalReturnPending || !leaveHome(true)) return -1;
+ 		long long a = vopIrqs();
+ 		if (a < 0) return -1;
+ 		usleep(200000);
+@@ -663,7 +868,7 @@
+ 
+ 	int Display::lease(int s)
+ 	{
+-		if (fd < 0 || s < 0 || s > 1) return -1;
++		if (fd < 0 || s < 0 || s > 1 || originalReturnPending || !leaveHome(true)) return -1;
+ 		uint32_t plane = primaryPlane(fd, p[s].crtc);
+ 		if (!plane) return -1;
+ 		// both screens corrected: the colour table to the game's screen before it is leased (the game draws there
+@@ -681,13 +886,14 @@
+ 		leasedPrimary=leasedOverlay=0;
+ 		if (l < 0 && over) l = drmModeCreateLease(fd, objs, 3, 0, &lessee);
+ 		else if (l >= 0) leasedOverlay=over;
+-		if (l >= 0) { leased = s; leasedPrimary=plane; }
++		if (l >= 0) { leased = s; leasedPrimary=plane; singleLessee=lessee; }
+ 		else if (moved) applyColors(0);
+ 		return l;
+ 	}
+ 
+ 	int Display::leaseEasyPspDuo()
+ 	{
++		if (originalReturnPending || !leaveHome(true)) return -1;
+ 		if (p[0].rotation || p[1].rotation || p[0].width != p[1].width || p[0].height != p[1].height) return -1;
+ 		if (fd<0 || leased>=0 || !p[0].conn || !p[1].conn || !p[0].crtc || !p[1].crtc ||
+ 		    p[0].conn==p[1].conn || p[0].crtc==p[1].crtc) return -1;
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -4,6 +4,7 @@
+ #include <cstdint>
+ #include <string>
+ #include "colors.h"
++#include "home_flip_scheduler.h"
+ 
+ namespace banana
+ {
+@@ -39,13 +40,18 @@
+ 		int width(int screen) const { return canvasW[screen]; }
+ 		int height() const { return H; }
+ 		int pollFd() const { return fd; }
+-		bool flipPending() const { return pending > 0; }
++		bool flipPending() const { return pending > 0 || homeFlip.anyPending(); }
+ 		bool frameSubmitted() const { return submitted; } // a page flip or a synchronous modeset accepted pixels
+ 		bool masterAtOpen = false;	// the master was had at open() (else another program still held it after the wait)
+ 		int failedFlips = 0, failedSets = 0;	// page flips refused, and of those not put up by a modeset either (no master)
+ 		// the composed screens (rows of width() words) and what changed on each since the last present
+ 		bool present(const uint32_t* const screens[2], const Damage dmg[2], bool homeDamageTrial = false);
+-		void handleEvents();	// the flip events from pollFd()
++        bool homeAvailable() const;
++        bool homeCanDraw() const;
++        bool homeHasWork() const;
++        bool presentHome(const uint32_t* const screens[2], const Damage dmg[2], bool partial);
++        bool leaveHome(bool wait);
++        void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+ 		// after a game: the panels the menu owns (not a leased one) blacked at once, both buffers zeroed, the first
+@@ -70,7 +76,12 @@
+ 		void rpgMenuClose();
+ 		int leasedScreen() const { return leased; }
+         // Only while the leased renderer is paused and stopped by the OS host.
+-        void originalMenu(bool on) { menuOwnsLeased = on; }
++        void originalMenu(bool on);
++        void trialIsolateOriginalMenu(bool on) { isolateOriginalMenu = on; }
++        bool originalFrameWasIsolated() const { return isolatedOriginalPresented; }
++        bool reclaimAfterOriginalMenu();
++        bool finishOriginalReturn(); // only after both fresh legacy flips have latched
++
+ 		// the display controller's interrupt storm (VOP2 POST_BUF_EMPTY, a panel's scanout underflowing ~100k times a
+ 		// second, seen after RetroArch's leased panel was given back): measured over 200 ms, and when it storms both
+ 		// CRTCs are switched off and on again, the one thing that ends it. The rate after, or -1 when it was calm.
+@@ -83,9 +94,12 @@
+ 		std::string setColors(const ScreenColors& c);
+ 
+ 	private:
+-		bool submitted = false;
++        bool homeActive = false, homeDisabled = false;
++        HomeFlipScheduler<Damage> homeFlip{false};
++        bool submitted = false;
+ 		struct Buf { uint32_t handle = 0, fb = 0, pitch = 0; uint64_t size = 0; uint8_t* map = nullptr; };
+ 		struct Panel { uint32_t conn = 0, crtc = 0; std::string connName; uint8_t mode[68]; Buf buf[2]; int front = 0; Damage missed[2]; bool transformedValid[2] = {}; int setFails = 0; int width = 0, height = 0, rotation = 0; };
++        void copyPanel(int s, Panel& panel, int back, const uint32_t* pixels, Damage d, bool partial);
+ 		int fd = -1, W = 0, H = 0, pending = 0, leased = -1;
+ 		// the screen colours asked for, and the screen whose frames present() corrects (the second one corrected: #74)
+ 		ScreenColors colors;
+@@ -96,6 +110,12 @@
+ 		int canvasW[2] = {};
+ 		int lightWaiting = 0;	// lightBoth's flips still to come (a member: an event late past its wait lands here)
+ 		Panel p[2];
++        Panel originalPanel;
++        bool isolateOriginalMenu = false, isolatedOriginalPresented = false;
++        bool originalReturnPending = false;
++        unsigned originalReturnSubmitted = 0;
++        uint32_t singleLessee = 0;
++        void discardOriginalMenuBuffers();
+ 		bool duoLeased=false;
+ 		bool panelLeased(int s) const { return duoLeased || (s == leased && !menuOwnsLeased); }
+ 		uint32_t leasedPrimary=0, leasedOverlay=0;
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3576,7 +3576,9 @@
+ #else
+ 	constexpr bool duoHomePartialCopy = false;
+ #endif
+-	bool drawnHomeDamage = false;
++	const char* homeFlipEnv = std::getenv("BANANA_DUO_HOME_INDEPENDENT_FLIP");
++    const bool duoHomeIndependent = duoHomePartialCopy && homeFlipEnv && !strcmp(homeFlipEnv,"1");
++    bool wasIndependentView = false, drawnHomeDamage = false;
+ 	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
+ 	int lastMinute = -1;
+ 	pkmn::Companion companion;	// the game panel's Pokémon companion (pokemon.h), for the game running
+@@ -3985,7 +3987,7 @@
+ 	bool mouseOn = false;
+ 	bool keysOn = false;
+ 	int mkxpTextWrite = -1;
+-	auto gamePanel = [&](pid_t pid, int& status, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy)
++	auto gamePanel = [&](pid_t pid, int& status, bool& panelReaped, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy)
+ 	{
+ 		auto markMkxpQuit = [&]() {
+ 			if (gameSysId != "mkxp") return;
+@@ -4149,7 +4151,8 @@
+ 		for (;;)
+ 		{
+ 			pid_t w = waitpid(pid, &status, WNOHANG);
+-			if (w == pid || (w < 0 && errno != EINTR)) break;
++			if (w == pid) { panelReaped = true; break; }
++			if (w < 0 && errno != EINTR) break;
+ 			double t = nowMs();
+ 			if(volume) {
+ 				if(volume->check(t)) { want=true; bottomIdle.activity(t); }
+@@ -4625,6 +4628,11 @@
+ 
+ 	auto runGameOnce = [&](int game,bool forcePortSingle, const char* pspTool = nullptr)
+ 	{
++        if (duoHomeIndependent && !disp.leaveHome(true)) {
++            logf("launch deferred: independent Home scanout is still queued");
++            dirty=true;
++            return false;
++        }
+ 		if (parental::on(o.data) && (pspTool || !parental::games(o.data).count(lib.gameKey(game))))
+ 		{
+ 			std::lock_guard<std::mutex> l(worker.uiLock);
+@@ -5128,9 +5136,15 @@
+ 			execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
+ 			_exit(127);
+ 		}
++        bool keepGameDisplay = false, panelReaped = false;
++        const bool isolateGameMenu = duoBoard && panel && gameScreen == 0 &&
++            !disp.easyPspDuoLeased() && run.find("run-retroarch") != std::string::npos &&
++            !nativeRpg && !nativePort && !nativeEasy && !nativeScumm && !nativeKyuhachi &&
++            access("/run/banana/duo-fmenu-return-trial", F_OK) == 0;
+ 		int status = 0;
+ 		if (pid > 0)
+ 		{
++            disp.trialIsolateOriginalMenu(isolateGameMenu);
+ 			{
+ 				// bananad: the game to pause before a sleep, and no idle dim or sleep while it runs. Written to a
+ 				// new file and renamed, and closed here: the stream used to stay open (unflushed) until the game
+@@ -5145,7 +5159,7 @@
+ 			}
+ 			if (panel || nativePort || nativeEasy)
+ 			{
+-				gamePanel(pid, status, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy);
++				gamePanel(pid, status, panelReaped, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy);
+ 			}
+ 			else if (ndsPage)
+ 			{
+@@ -5228,7 +5242,14 @@
+ 			companion.close();
+ 			gameComp.close();
+ 			input.close();
+-			disp.close();
++            if (isolateGameMenu && panelReaped && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
++                disp.originalFrameWasIsolated()) {
++                waitFlips(disp, -1);
++                keepGameDisplay = disp.reclaimAfterOriginalMenu();
++                logf("F menu return: %s", keepGameDisplay ? "lower panel kept scanning" :
++                     "old lease or flip not confirmed; using legacy reset");
++            }
++            if (!keepGameDisplay) disp.close();
+ 		}
+ 		const double away1 = awayNow();
+ 		long secs = playSeconds(start, nowMs(), away0, away1);
+@@ -5291,9 +5312,11 @@
+ 		}
+ 		recordEvent("game", "ended after %ld s (status %d)", secs, status);
+ 		int openTries = 0;
+-		for (; !disp.open(o.top, err) && openTries < 100; openTries++) usleep(50000);
+-		if (disp.isOpen()) disp.blank();	// the game's last frame on either panel gone before the menu draws (issue: GBA's bottom UI lingering)
+-		else { logf("panels: %s: trying again", err.c_str()); dispRetryAt = nowMs() + 500; }
++        if (!keepGameDisplay) {
++            for (; !disp.open(o.top, err) && openTries < 100; openTries++) usleep(50000);
++            if (disp.isOpen()) disp.blank();
++            else { logf("panels: %s: trying again", err.c_str()); dispRetryAt = nowMs() + 500; }
++        }
+ 		const double opened = nowMs();
+ 		// the display controller's interrupt storm (from the game's panel, or the lease given back): counted over the
+ 		// iris instead of a 200 ms wait before it (every game's way back waited for it); the full check only if it storms
+@@ -5318,7 +5341,27 @@
+ 		}
+ 		ui->dataChanged();
+ 		if (!pspTool) backFromGame(lib, *ui, game);
+-		if (disp.isOpen()) irisFromGame(disp, be, *ui);
++        if (keepGameDisplay) {
++            ui->update(nowMs());
++            ui->finishWork();
++            ui->render();
++            be.invalidate();
++            showFrame(disp, be, -1);
++            if (!disp.finishOriginalReturn()) {
++                logf("F menu return: Home not confirmed; reopening KMS");
++                input.close();
++                disp.close();
++                if (disp.open(o.top, err)) {
++                    disp.blank();
++                    applyColors("after F menu recovery");
++                    input.open(o.touch, disp.width(), disp.height(), disp.width(0));
++                    irisFromGame(disp, be, *ui);
++                } else {
++                    logf("panels: %s: trying again", err.c_str());
++                    dispRetryAt = nowMs() + 500;
++                }
++            }
++        } else if (disp.isOpen()) irisFromGame(disp, be, *ui);
+ 		if (!forceStorm && stormIrqs >= 0 && disp.isOpen())
+ 		{
+ 			long long c = Display::vopIrqCount();
+@@ -5681,54 +5724,63 @@
+ 		{
+ 			if (FILE* f = fopen("/run/banana/boot-ok", "w")) { fclose(f); bootMenuConfirmed = true; }
+ 		}
+-		bool want;
+-		{
+-			std::lock_guard<std::mutex> l(worker.uiLock);
+-			want = dirty || (settingsView.isOpen() ? settingsView.animating() : (ui->animating() || ui->nextWake() == 0));
+-		}
+-		// the next frame is drawn while the last one's flips are still pending (present copies it out, so the canvas is
+-		// free again at once), and handed over when both panels have flipped: drawing (~10 ms on the RG DS) and the wait
+-		// for the two panels' unaligned vblanks overlap instead of adding up to two refreshes a frame
+-		if (want && disp.isOpen() && !drawn && nowMs() >= quietUntil)
+-		{
+-			double t0 = nowMs();
+-			{
+-				std::lock_guard<std::mutex> l(worker.uiLock);
+-				const bool settingsOpen = settingsView.isOpen();
+-				const auto view = ui->view();
+-				drawnHomeDamage = duoHomePartialCopy && settings["duo_home_copy"] != "off" && !settingsOpen &&
+-					(view == rnds::UI::HOME || view == rnds::UI::LIBRARY);
+-				if (settingsOpen) settingsView.render();
+-				else ui->render();
+-			}
+-			fstat.draw(t0, nowMs() - t0);
+-			drawn = true;
+-			dirty = false;
+-		}
+-		if (drawn && disp.isOpen() && !disp.flipPending())
+-		{
+-			const uint32_t* scr[2] = { be.pixels(0), be.pixels(1) };
+-			Damage dmg[2] = { be.takeDamage(0), be.takeDamage(1) };
+-			double t0 = nowMs();
+-			bool flipped = disp.present(scr, dmg, drawnHomeDamage);
+-			menuFrameQueued = menuFrameQueued || disp.frameSubmitted();
+-			fstat.present(t0, nowMs() - t0, flipped);
+-			drawn = false;
+-			// a frame that changed nothing on the panels flips nothing, so no flip event paces the next one: it waits a
+-			// refresh instead (an animation that draws the same pixels, a picture still loading, ran this loop at
+-			// 400-900 frames a second on one core)
+-			if (!flipped) quietUntil = t0 + 1000.0 / 60;
+-			else boost.frame(t0);	// moving: the clock stays up (frames that change nothing don't keep it)
+-			continue;	// see whether the next frame is due before sleeping
+-		}
++        bool want, independentView;
++        {
++            std::lock_guard<std::mutex> l(worker.uiLock);
++            const bool settingsOpen=settingsView.isOpen();
++            const auto v=ui->view();
++            independentView=duoHomeIndependent && bootMenuConfirmed && !shuttingDown &&
++                !settingsOpen && v==rnds::UI::HOME && disp.homeAvailable();
++            want=dirty || (settingsOpen ? settingsView.animating() : (ui->animating() || ui->nextWake()==0));
++        }
++        // Modal transitions, boot and restart keep the legacy paired path.
++        // Do not reuse legacy front/back ownership until trial cookies drain.
++        const bool legacyReady=independentView || disp.leaveHome(false);
++        if (wasIndependentView && !independentView && legacyReady) { drawn=false; dirty=true; want=true; }
++        wasIndependentView=independentView || (wasIndependentView && !legacyReady);
++        if (want && disp.isOpen() && !drawn && nowMs() >= quietUntil &&
++            (independentView ? disp.homeCanDraw() : legacyReady))
++        {
++            double t0=nowMs();
++            {
++                std::lock_guard<std::mutex> l(worker.uiLock);
++                const bool settingsOpen=settingsView.isOpen();
++                const auto view=ui->view();
++                drawnHomeDamage=duoHomePartialCopy && settings["duo_home_copy"]!="off" && !settingsOpen &&
++                    (view==rnds::UI::HOME || view==rnds::UI::LIBRARY);
++                if (settingsOpen) settingsView.render(); else ui->render();
++            }
++            fstat.draw(t0,nowMs()-t0);
++            drawn=true;
++            dirty=false;
++        }
++        const bool drainLower = independentView && disp.homeHasWork() && nowMs()>=quietUntil;
++        if (disp.isOpen() && (independentView ? (disp.homeCanDraw() && (drawn || drainLower))
++                             : (drawn && legacyReady && !disp.flipPending())))
++        {
++            const uint32_t* scr[2]={be.pixels(0),be.pixels(1)};
++            Damage dmg[2];
++            if(drawn) { dmg[0]=be.takeDamage(0); dmg[1]=be.takeDamage(1); }
++            double t0=nowMs();
++            bool flipped=independentView ? disp.presentHome(scr,dmg,drawnHomeDamage)
++                                        : disp.present(scr,dmg,drawnHomeDamage);
++            menuFrameQueued=menuFrameQueued || disp.frameSubmitted();
++            fstat.present(t0,nowMs()-t0,flipped);
++            drawn=false;
++            if (!flipped) quietUntil=t0+1000.0/60;
++            else boost.frame(t0);
++            continue;
++        }
+ 
+-		int timeout;
+-		{
+-			std::lock_guard<std::mutex> l(worker.uiLock);
+-			timeout = want || drawn ? -1 : (settingsView.isOpen() ? settingsView.nextWake(now) : ui->nextWake());	// a frame is wanted: the flip event wakes us
+-		}
+-		if (want && !drawn && !disp.flipPending())	// ...unless no flip is pending: then the end of the quiet refresh
+-			timeout = std::max(1, (int)(quietUntil - nowMs() + 0.999));
++        int timeout;
++        {
++            std::lock_guard<std::mutex> l(worker.uiLock);
++            timeout=want || drawn ? -1 : (settingsView.isOpen() ? settingsView.nextWake(now) : ui->nextWake());
++        }
++        if (independentView && (want || drawn || disp.homeHasWork()) && disp.homeCanDraw())
++            timeout=std::max(1,(int)(quietUntil-nowMs()+0.999));
++        else if (want && !drawn && !disp.flipPending())
++            timeout=std::max(1,(int)(quietUntil-nowMs()+0.999));
+ 		boost.idle(nowMs());
+ 		if (!want && !drawn)
+ 		{
+--- /dev/null
++++ b/ui/src/home_flip_scheduler.h
+@@ -0,0 +1,98 @@
++#pragma once
++#include <array>
++#include <cerrno>
++#include <cstdint>
++#include <limits>
++
++// Experimental Home/Library-only scheduler. The caller is the single
++// render/event thread; paint must source the newest stable composed canvas.
++template<class Damage> class HomeFlipScheduler {
++public:
++    enum class Mode { coupled, independent, draining };
++    enum class Result { idle, queued, busy, requiresDrain };
++    struct Plan { unsigned panel, back; uint64_t ticket; Damage damage; };
++
++    explicit HomeFlipScheduler(bool optIn): mode_(optIn ? Mode::independent : Mode::coupled) {}
++    Mode mode() const { return mode_; }
++    unsigned front(unsigned panel) const { return p_[panel].front; }
++    bool pending(unsigned panel) const { return p_[panel].ticket!=0; }
++    bool anyPending() const { return pending(0)||pending(1); }
++    bool deferred(unsigned panel) const { return p_[panel].dirty; }
++
++    // Call once per render, even if all eligible CRTCs are busy. Do not
++    // preserve earlier pixel pointers: the rectangle unions describe what
++    // must be copied out of the latest canvas, not out of an older frame.
++    void stage(unsigned panel, const Damage& d) {
++        if (d.empty()) return;
++        auto& p=p_[panel];
++        p.missed[0].add(d); p.missed[1].add(d);
++        p.dirty=true;
++    }
++
++    // submit returns 0 or a positive errno. The caller dispatches events
++    // only after submit returns. Only legacy single-target PAGE_FLIP_EVENT,
++    // no ASYNC, ALLOW_MODESET, full master take or retry modeset from here.
++    template<class Paint, class Submit>
++    Result present(Paint&& paint, Submit&& submit) {
++        if (mode_==Mode::draining) return Result::requiresDrain;
++        if (mode_==Mode::coupled && anyPending()) return Result::busy;
++        bool queued=false, busy=false;
++        for (unsigned s=0;s!=2;++s) {
++            auto& p=p_[s];
++            if (!p.dirty) continue;
++            if (p.ticket) { busy=true; continue; }
++            if (serial_ >= (std::numeric_limits<uint64_t>::max() >> 2)) {
++                mode_=Mode::draining; return Result::requiresDrain;
++            }
++            const unsigned back=p.front^1;
++            const uint64_t ticket=(++serial_<<2)|(s+1);
++            Plan plan{s,back,ticket,p.missed[back]};
++            paint(plan);  // queued and actual front buffers never writable here
++            const int err=submit(plan);
++            if (err==0) {
++                p.ticket=ticket; p.queued=back;
++                p.missed[back]=Damage{};
++                p.dirty=false;
++                queued=true;
++            } else if (err==EBUSY || err==EAGAIN) {
++                busy=true;  // don't lose damage and don't present either stale buffer
++            } else {
++                mode_=Mode::draining;
++                return Result::requiresDrain;
++            }
++        }
++        return queued?Result::queued:busy?Result::busy:Result::idle;
++    }
++
++    // Validate both directions: a stale, duplicate, or cross-CRTC cookie
++    // must not advance ownership. An event is not proof until dequeued.
++    bool completed(unsigned s, uint64_t cookie) {
++        if (s>=2 || !cookie || p_[s].ticket!=cookie) return false;
++        auto& p=p_[s];
++        p.front=p.queued; p.ticket=0;
++        return true;
++    }
++
++    void beginHandoff() { mode_=Mode::draining; }
++    // Only after all cookies drained. The owner still has to give up the
++    // display or do its existing blocking reset/modeset, then pass actual
++    // observed framebuffer/front indices to resetAfterModeset().
++    bool drained() const { return mode_==Mode::draining && !anyPending(); }
++
++    bool resetAfterModeset(bool optIn, const std::array<unsigned,2>& newFront,
++                           const std::array<Damage,2>& fullDamage, bool oldFdClosed=false) {
++        if ((anyPending()&&!oldFdClosed)||newFront[0]>1||newFront[1]>1) return false;
++        for (unsigned s=0;s!=2;++s) {
++            p_[s]=Panel{};
++            p_[s].front=newFront[s]; stage(s,fullDamage[s]);
++        }
++        // Even when a real FD was closed, never recycle a ticket in this object.
++        mode_=optIn?Mode::independent:Mode::coupled;
++        return true;
++    }
++private:
++    struct Panel { unsigned front=0,queued=0; uint64_t ticket=0; bool dirty=false; Damage missed[2]; };
++    std::array<Panel,2> p_{};
++    uint64_t serial_=0;
++    Mode mode_;
++};
+--- /dev/null
++++ b/ui/tests/home-independent-scheduler-test.cpp
+@@ -0,0 +1,97 @@
++#include "kms.h" // exact prepared alpha.2 Damage type
++#include "home_flip_scheduler.h"
++#include <algorithm>
++#include <cassert>
++#include <cmath>
++#include <cstdio>
++#include <vector>
++using S=HomeFlipScheduler<banana::Damage>;
++constexpr banana::Damage full{0,0,5,1};
++struct Test {
++ S s;
++ std::array<S::Plan,2> drm{};
++ std::array<unsigned,2> commits{};
++ std::array<unsigned,2> forcedErr{};
++ std::array<std::array<unsigned,5>,2> canvas{};
++ std::array<std::array<std::array<unsigned,5>,2>,2> pixels{};
++ explicit Test(bool optIn):s(optIn) {}
++ void stage(unsigned p,int x,unsigned pix) {
++  canvas[p][x]=pix;
++  s.stage(p,{x,0,x+1,1});
++ }
++ S::Result submit() {
++  return s.present([&](const auto& q) {
++   assert(q.back!=s.front(q.panel) && !s.pending(q.panel));
++   for (int x=q.damage.x0;x<q.damage.x1;++x) pixels[q.panel][q.back][x]=canvas[q.panel][x];
++  },[&](const auto& q) {
++   assert(!drm[q.panel].ticket && !s.pending(q.panel));
++   if (forcedErr[q.panel]) return (int)forcedErr[q.panel];
++   drm[q.panel]=q; ++commits[q.panel]; return 0;
++  });
++ }
++ bool done(unsigned p) {
++  auto ticket=drm[p].ticket; if (!ticket) return false;
++  drm[p]={}; return s.completed(p,ticket);
++ }
++};
++int main() {
++ Test t(true);
++ t.stage(0,0,1); t.stage(1,0,1); assert(t.submit()==S::Result::queued);
++ const auto oldTop=t.drm[0].ticket, lower=t.drm[1].ticket;
++ assert(!t.s.completed(1,oldTop) && !t.s.completed(0,lower));
++ assert(t.done(0));
++ t.stage(1,1,2); t.stage(0,1,2); assert(t.submit()==S::Result::queued);
++ assert(t.drm[1].ticket==lower && t.commits[0]==2);
++ t.stage(1,2,3); t.stage(0,2,3); assert(t.done(0) && t.submit()==S::Result::queued);
++ assert(t.drm[1].ticket==lower && t.commits[0]==3);
++ assert(t.done(1) && t.submit()==S::Result::queued && t.done(1));
++ assert((t.pixels[1][t.s.front(1)]==std::array<unsigned,5>{1,2,3,0,0}));
++ assert(!t.s.completed(0,oldTop)); // duplicate never advances the newer ticket
++ t.s.beginHandoff(); assert(!t.s.drained());
++ assert(!t.s.resetAfterModeset(false,{0,0},{full,full}));
++ assert(t.submit()==S::Result::requiresDrain && t.done(0) && t.s.drained());
++ assert(t.s.resetAfterModeset(false,{0,1},{full,full}));
++ assert(t.submit()==S::Result::queued && !t.s.completed(1,lower)); // previous epoch
++ assert(t.submit()==S::Result::busy && t.done(1) && t.done(0));
++
++ Test retry(true);
++ retry.stage(0,0,1); retry.stage(1,0,1);
++ retry.forcedErr[0]=EBUSY;
++ assert(retry.submit()==S::Result::queued && !retry.s.pending(0) && retry.s.deferred(0));
++ retry.forcedErr[0]=0;
++ retry.stage(0,1,2); assert(retry.submit()==S::Result::queued && retry.done(0));
++ assert(retry.pixels[0][retry.s.front(0)][0]==1 && retry.pixels[0][retry.s.front(0)][1]==2);
++ retry.stage(0,2,3); retry.forcedErr[0]=EINVAL;
++ assert(retry.submit()==S::Result::requiresDrain && retry.s.deferred(0) && !retry.s.drained());
++ assert(retry.done(1) && retry.s.drained()); // no immediate fallback/modeset
++ retry.forcedErr[0]=0;
++ assert(retry.s.resetAfterModeset(false,{0,0},{full,full}));
++ assert(retry.submit()==S::Result::queued);
++ auto stale=retry.drm[0].ticket;
++ assert(retry.s.resetAfterModeset(true,{0,0},{full,full},true));
++ retry.drm={};
++ assert(retry.submit()==S::Result::queued && !retry.s.completed(0,stale));
++
++ // Discrete native render/event model in 1 ms steps; not hardware FPS.
++ // The initial shifted vblank phase is fixed; some/every bottom event is late.
++ auto measure=[](bool optIn,bool stalled) {
++  Test v(optIn); int lastTop=0,maxTopGap=0,overlap=0;
++  for(int ms=1;ms<=1000;++ms) {
++   if(ms%17==1 && v.done(0)) {maxTopGap=std::max(maxTopGap,ms-lastTop);lastTop=ms;}
++   if(ms%(stalled?34:17)==10) v.done(1);
++   const auto before=v.commits;
++   v.stage(0,ms%5,(unsigned)ms); v.stage(1,ms%5,(unsigned)ms);
++   const bool lowerPending=v.s.pending(1);
++   v.submit();
++   if(lowerPending && before[0]!=v.commits[0]) ++overlap;
++  }
++  return std::array<unsigned,4>{v.commits[0],v.commits[1],(unsigned)maxTopGap,(unsigned)overlap};
++ };
++ const auto normalA=measure(false,false),normalB=measure(true,false);
++ const auto lateA=measure(false,true),lateB=measure(true,true);
++ assert(normalA[0]>=58 && normalB[0]>=58 && lateB[0]>lateA[0]);
++ assert(lateA[3]==0 && lateB[3]>0 && lateB[2]<lateA[2]);
++ printf("nominal shifted 17 ms synthetic, coupled/independent upper submissions %u/%u\n",normalA[0],normalB[0]);
++ printf("lower events every 34 ms synthetic: coupled upper/lower %u/%u, top max gap %u ms; independent %u/%u, top max gap %u ms, upper submits over lower pending %u\n",lateA[0],lateA[1],lateA[2],lateB[0],lateB[1],lateB[2],lateB[3]);
++ puts("PASS independent buffer ownership, merged latest damage, stale/wrong events, EBUSY/EINVAL, drain/reset");
++}
+--- /dev/null
++++ b/ui/tests/home-independent-kms-test.cpp
+@@ -0,0 +1,95 @@
++#include <array>
++#include <cassert>
++#include <cstdint>
++#include <cerrno>
++#include <cstdio>
++#include <string>
++#include <sys/mman.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <vector>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++#define private public
++#include "kms.h"
++#undef private
++using namespace banana;
++struct Event { uint32_t crtc,fb; void* data; };
++static std::vector<Event> queued,events;
++static int modesets=0, masters=0,errorCrtc=0,errorCode=0;
++extern "C" int drmModePageFlip(int,uint32_t crtc,uint32_t fb,uint32_t flags,void* cookie) {
++    assert(flags==DRM_MODE_PAGE_FLIP_EVENT);
++    if (errorCrtc==(int)crtc) { errno=errorCode; return -1; }
++    for (auto& e:queued) assert(e.crtc!=crtc);
++    queued.push_back({crtc,fb,cookie});
++    return 0;
++}
++extern "C" int drmHandleEvent(int fd,drmEventContextPtr ctx) {
++    for (auto& e:events) ctx->page_flip_handler2(fd,0,0,0,e.crtc,e.data);
++    events.clear(); return 0;
++}
++extern "C" int drmSetMaster(int) { ++masters; return 0; }
++extern "C" int drmModeSetCrtc(int,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t*,int,drmModeModeInfoPtr) { ++modesets; return 0; }
++static void emit(Display& d, int which) {
++    const uint32_t crtc=d.p[which].crtc;
++    for(auto i=queued.begin();i!=queued.end();++i) if(i->crtc==crtc) {
++        events.push_back(*i);queued.erase(i);d.handleEvents();return;
++    }
++    assert(false);
++}
++int main() {
++    Display d;int pipefd[2];assert(pipe(pipefd)==0);
++    d.fd=pipefd[0];d.masterAtOpen=true;
++    d.W=2;d.H=2;
++    for(unsigned s=0;s<2;++s) {
++        d.canvasW[s]=2; d.p[s].crtc=11+s; d.p[s].conn=21+s;
++        d.p[s].width=2;d.p[s].height=2;d.p[s].rotation=s?0:270;
++        for(unsigned b=0;b<2;++b) {
++            auto& x=d.p[s].buf[b];x.fb=30+s*2+b;x.pitch=8;x.size=16;
++            x.map=(uint8_t*)mmap(nullptr,x.size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
++            assert(x.map!=MAP_FAILED);
++        }
++    }
++    uint32_t top[]={1,2,3,4},bot[]={11,12,13,14};
++    const uint32_t* screens[]={top,bot};
++    Damage all[]={{0,0,2,2},{0,0,2,2}},empty[2]={};
++    assert(d.homeCanDraw()&&d.presentHome(screens,all,true)&&queued.size()==2);
++    const Event oldTop=queued[0];
++    emit(d,0); top[0]=17; bot[0]=55; bot[1]=99;
++    assert(d.presentHome(screens,all,true)&&queued.size()==2);
++    // Older queued lower buffer is unmodified during a newer upper frame.
++    assert(((uint32_t*)d.p[1].buf[1].map)[0]==11);
++    assert(((uint32_t*)d.p[1].buf[0].map)[0]==0);
++    emit(d,1);
++    assert(d.presentHome(screens,empty,true)&&queued.size()==2);
++    assert(((uint32_t*)d.p[1].buf[0].map)[0]==55);
++    assert(((uint32_t*)d.p[1].buf[0].map)[1]==99);
++    events.push_back(oldTop);
++    for(const auto& q:queued) if(q.crtc==11) events.push_back({12,q.fb,q.data});
++    d.handleEvents();
++    assert(d.homeFlip.pending(0) && d.homeFlip.pending(1));
++    assert(d.lease(0)==-1 && modesets==0 && masters==0); // timed-out handoff makes no modeset
++    d.blank();
++    assert(modesets==0 && masters==0); // timed-out blank cannot overwrite BOs
++    assert(!d.present(screens,empty));  // cannot cross legacy fallback yet
++    emit(d,1);emit(d,0);
++    assert(d.leaveHome(false)&&!d.homeActive&&!d.flipPending());
++    assert(d.present(screens,empty)); // correct legacy restoration after full drain
++    emit(d,0);emit(d,1);
++    assert(!d.flipPending());
++
++    d.homeDisabled=false;
++    errorCrtc=12;errorCode=EINVAL;
++    assert(d.presentHome(screens,all,true)); // upper queued before lower refusal
++    assert(d.homeDisabled && modesets==0 && masters==0 && d.homeFlip.pending(0));
++    assert(!d.leaveHome(false));
++    emit(d,0);
++    assert(d.leaveHome(false)&&modesets==0);
++    errorCrtc=0;errorCode=0;
++    d.homeDisabled=false;assert(d.presentHome(screens,all,true));
++    const int oldfd=d.pollFd();
++    d.close(); // no event: actual fd is revoked before any mapped plane is released
++    assert(!d.isOpen()&&!d.flipPending()&&fcntl(oldfd,F_GETFD)==-1&&errno==EBADF);
++    close(pipefd[1]);
++    puts("PASS actual Display production path: two lanes, stale event, timed-out lease/blank, drained fallback, EINVAL, FD revoke before queued BO cleanup.");
++}
+--- /dev/null
++++ b/ui/tests/duolite-fmenu-return-test.cpp
+@@ -0,0 +1,130 @@
++#include <cassert>
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <vector>
++#include <cstring>
++#include <algorithm>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++#define private public
++#include "kms.h"
++#undef private
++#include <iostream>
++
++struct Flip { uint32_t crtc, fb; void* result; };
++static std::vector<Flip> flips, queued, modesets;
++static int master = 1;
++static bool refuse_flip = false, roster_fails = false, lease_alive = false;
++extern "C" int drmModePageFlip(int, uint32_t crtc, uint32_t fb, uint32_t, void* result) {
++    if (refuse_flip) return -1;
++    queued.push_back({crtc,fb,result});
++    flips.push_back(queued.back());
++    return 0;
++}
++extern "C" int drmHandleEvent(int, drmEventContextPtr ev) {
++    for (auto f : queued) ev->page_flip_handler(10,0,0,0,f.result);
++    queued.clear();
++    return 0;
++}
++extern "C" int drmModeSetCrtc(int, uint32_t crtc, uint32_t fb, uint32_t, uint32_t, uint32_t*, int, drmModeModeInfoPtr) {
++    modesets.push_back({crtc,fb,nullptr}); return 0;
++}
++extern "C" int drmIsMaster(int) { return master; }
++extern "C" int drmSetMaster(int) { return 0; }
++extern "C" drmModeLesseeListPtr drmModeListLessees(int) {
++    if (roster_fails) return nullptr;
++    auto *r=(drmModeLesseeListPtr)std::malloc(sizeof(drmModeLesseeListRes)+sizeof(uint32_t));
++    r->count=lease_alive?1:0;
++    if (lease_alive) r->lessees[0]=77;
++    return r;
++}
++
++struct MockDisplay {
++    banana::Display real;
++    std::vector<uint32_t> pixels[6], content[2];
++    explicit MockDisplay(bool isolate) {
++        flips.clear(); queued.clear(); modesets.clear();
++        real.fd=10; real.W=2; real.H=2;
++        real.leased=0; real.singleLessee=77;
++        real.trialIsolateOriginalMenu(isolate);
++        for (int s=0;s<3;s++) {
++            auto &pn=s==2?real.originalPanel:real.p[s];
++            pn.crtc=s==1?2:1;
++            pn.width=2; pn.height=2; pn.front=0;
++            if(s<2) { real.canvasW[s]=2; content[s].resize(4); }
++            for (int b=0;b<2;b++) {
++                pixels[s*2+b].resize(4,s==0?0x1111u:0x2222u);
++                auto& buf=pn.buf[b];
++                buf.fb=(s+1)*10+b;
++                buf.map=(uint8_t*)pixels[s*2+b].data();
++                buf.pitch=8; buf.size=16;
++            }
++        }
++    }
++    ~MockDisplay() {real.fd=-1;}
++    void frame(uint32_t top, uint32_t bottom, bool finish=true) {
++        std::fill(content[0].begin(),content[0].end(),top);
++        std::fill(content[1].begin(),content[1].end(),bottom);
++        const uint32_t* p[2]={content[0].data(),content[1].data()};
++        const banana::Damage d[2]={{0,0,2,2},{0,0,2,2}};
++        real.present(p,d);
++        if (finish) real.handleEvents();
++    }
++};
++int main() {
++  { MockDisplay m(false);
++    unsigned captured_fb = m.real.p[0].buf[m.real.p[0].front].fb;
++    m.real.originalMenu(true);
++    m.frame(0xfada,0x2000);
++    m.frame(0xfada,0x2000);
++    m.real.originalMenu(false);
++    assert(captured_fb==10);
++    assert(m.pixels[0][0]==0xfada);
++    assert(!m.real.reclaimAfterOriginalMenu());
++    std::cout << "PASS legacy alias: after F twice, original top FB 10 contains F-menu pixels\n";
++  }
++  { MockDisplay m(true);
++    m.frame(0xfada,0x2000);
++    assert(!m.real.reclaimAfterOriginalMenu());
++    assert(m.pixels[0][0]==0x1111);
++    assert(flips.size()==1 && flips[0].crtc==2);
++    std::cout << "PASS F never opened: lower control still paints; no special return\n";
++  }
++  { MockDisplay m(true);
++    m.real.originalMenu(true);
++    m.frame(0xfada,0x2000);
++    m.frame(0xfada,0x2000);
++    m.real.originalMenu(false);
++    assert(flips.size()==2 && flips[0].fb==31 && flips[1].fb==30);
++    assert(m.pixels[0][0]==0x1111 && m.pixels[1][0]==0x1111);
++    assert(m.pixels[2][0]==0x2222 && m.pixels[3][0]==0x2222);
++    assert(m.pixels[4][0]==0xfada && m.pixels[5][0]==0xfada);
++    m.frame(0xab,0x2981,false);
++    assert(!m.real.reclaimAfterOriginalMenu());
++    m.real.handleEvents();
++    lease_alive=true; assert(!m.real.reclaimAfterOriginalMenu());
++    lease_alive=false; roster_fails=true; assert(!m.real.reclaimAfterOriginalMenu());
++    roster_fails=false; master=0; assert(!m.real.reclaimAfterOriginalMenu());
++    master=1; m.real.rpgFd=90; assert(!m.real.reclaimAfterOriginalMenu());
++    m.real.rpgFd=-1; m.real.duoLeased=true; assert(!m.real.reclaimAfterOriginalMenu());
++    m.real.duoLeased=false;
++    assert(m.real.reclaimAfterOriginalMenu());
++    assert(flips.size()==3 && modesets.empty());
++    m.frame(0x5151,0x6161);
++    assert(flips.size()==5 && modesets.empty());
++    assert(flips[3].crtc==1 && flips[4].crtc==2);
++    assert(m.pixels[1][0]==0x5151 && m.pixels[2][0]==0x6161);
++    std::cout << "PASS dedicated F buffers stay off stock IDs; guarded lower retention and clean Home flips\n";
++  }
++  { MockDisplay m(true);
++    m.real.originalMenu(true);
++    refuse_flip = true;
++    m.frame(0xfade,0x2000);
++    refuse_flip = false;
++    assert(modesets.size()==1 && modesets[0].fb==31 && modesets[0].crtc==1);
++    assert(m.real.originalFrameWasIsolated());
++    assert(m.pixels[0][0]==0x1111);
++    std::cout << "PASS pageflip fallback shows dedicated F buffer with top-only modeset\n";
++  }
++}
+--- /dev/null
++++ b/ui/tests/duolite-home-fmenu-combined-test.cpp
+@@ -0,0 +1,192 @@
++#include <array>
++#include <cassert>
++#include <cstdint>
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <string>
++#include <sys/mman.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <vector>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++#define private public
++#include "kms.h"
++#undef private
++using namespace banana;
++struct Event { uint32_t crtc,fb; void* data; };
++static std::vector<Event> queued,events;
++static int modesets=0, masters=0,errorCrtc=0,errorCode=0, leaseCalls=0, rmCalls=0;
++static bool leaseAlive=false;
++extern "C" int drmIsMaster(int) { return 1; }
++extern "C" drmModeResPtr drmModeGetResources(int) {
++    auto* q=static_cast<drmModeResPtr>(calloc(1,sizeof(drmModeRes)+2*sizeof(uint32_t)));
++    q->count_crtcs=2; q->crtcs=reinterpret_cast<uint32_t*>(q+1); q->crtcs[0]=11; q->crtcs[1]=12;
++    return q;
++}
++extern "C" drmModePlaneResPtr drmModeGetPlaneResources(int) {
++    auto* q=static_cast<drmModePlaneResPtr>(calloc(1,sizeof(drmModePlaneRes)+sizeof(uint32_t)));
++    q->count_planes=1; q->planes=reinterpret_cast<uint32_t*>(q+1); q->planes[0]=41;
++    return q;
++}
++extern "C" drmModePlanePtr drmModeGetPlane(int,uint32_t plane) {
++    auto* q=static_cast<drmModePlanePtr>(calloc(1,sizeof(drmModePlane)));
++    q->plane_id=plane; q->crtc_id=11; q->possible_crtcs=1;
++    return q;
++}
++extern "C" drmModeObjectPropertiesPtr drmModeObjectGetProperties(int,uint32_t,uint32_t) {
++    auto* q=static_cast<drmModeObjectPropertiesPtr>(calloc(1,sizeof(drmModeObjectProperties)));
++    q->count_props=1; q->props=static_cast<uint32_t*>(calloc(1,sizeof(uint32_t)));
++    q->prop_values=static_cast<uint64_t*>(calloc(1,sizeof(uint64_t)));
++    q->props[0]=1; q->prop_values[0]=DRM_PLANE_TYPE_PRIMARY;
++    return q;
++}
++extern "C" drmModePropertyPtr drmModeGetProperty(int,uint32_t) {
++    auto* q=static_cast<drmModePropertyPtr>(calloc(1,sizeof(drmModePropertyRes)));
++    q->name[0]='t'; q->name[1]='y'; q->name[2]='p'; q->name[3]='e';
++    return q;
++}
++extern "C" void drmModeFreeResources(drmModeResPtr q) { free(q); }
++extern "C" void drmModeFreePlaneResources(drmModePlaneResPtr q) { free(q); }
++extern "C" int drmModeCreateLease(int,const uint32_t* objs,int n,int,uint32_t* id) {
++    assert(queued.empty() && objs[0]==21 && objs[1]==11 && objs[2]==41 && n==3);
++    ++leaseCalls; *id=77; leaseAlive=true;
++    return open("/dev/null",O_RDONLY);
++}
++extern "C" drmModeLesseeListPtr drmModeListLessees(int) {
++    auto* q=static_cast<drmModeLesseeListPtr>(calloc(1,sizeof(drmModeLesseeListRes)+sizeof(uint32_t)));
++    q->count=leaseAlive?1:0;
++    if (leaseAlive) q->lessees[0]=77;
++    return q;
++}
++extern "C" int drmModeRmFB(int fd,uint32_t fb) {
++    assert(fcntl(fd,F_GETFD)>=0 && (fb==60||fb==61));
++    ++rmCalls;
++    return 0;
++}
++extern "C" int drmModePageFlip(int,uint32_t crtc,uint32_t fb,uint32_t flags,void* cookie) {
++    assert(flags==DRM_MODE_PAGE_FLIP_EVENT);
++    if (errorCrtc==(int)crtc) { errno=errorCode; return -1; }
++    for (auto& e:queued) assert(e.crtc!=crtc);
++    queued.push_back({crtc,fb,cookie});
++    return 0;
++}
++extern "C" int drmHandleEvent(int fd,drmEventContextPtr ctx) {
++    for (auto& e:events) ctx->page_flip_handler2(fd,0,0,0,e.crtc,e.data);
++    events.clear(); return 0;
++}
++extern "C" int drmSetMaster(int) { ++masters; return 0; }
++extern "C" int drmModeSetCrtc(int,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t*,int,drmModeModeInfoPtr) { ++modesets; return 0; }
++static void emit(Display& d, int which) {
++    const uint32_t crtc=d.p[which].crtc;
++    for(auto i=queued.begin();i!=queued.end();++i) if(i->crtc==crtc) {
++        events.push_back(*i);queued.erase(i);d.handleEvents();return;
++    }
++    assert(false);
++}
++static void shadow(Display& d) {
++    auto& pn=d.originalPanel;
++    pn.width=2; pn.height=2; pn.rotation=270;
++    for(unsigned b=0;b<2;b++) {
++        auto& x=pn.buf[b];x.fb=60+b;x.pitch=8;x.size=16;
++        x.map=(uint8_t*)mmap(nullptr,x.size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
++        assert(x.map!=MAP_FAILED);
++    }
++}
++int main() {
++    Display d;int pipefd[2];assert(pipe(pipefd)==0);
++    d.fd=pipefd[0];d.masterAtOpen=true;
++    d.W=2;d.H=2;
++    for(unsigned s=0;s<2;++s) {
++        d.canvasW[s]=2; d.p[s].crtc=11+s; d.p[s].conn=21+s;
++        d.p[s].width=2;d.p[s].height=2;d.p[s].rotation=s?0:270;
++        for(unsigned b=0;b<2;++b) {
++            auto& x=d.p[s].buf[b];x.fb=30+s*2+b;x.pitch=8;x.size=16;
++            x.map=(uint8_t*)mmap(nullptr,x.size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
++            assert(x.map!=MAP_FAILED);
++        }
++    }
++    uint32_t top[]={1,2,3,4},bot[]={11,12,13,14};
++    const uint32_t* screens[]={top,bot};
++    Damage all[]={{0,0,2,2},{0,0,2,2}},empty[2]={};
++    assert(d.homeCanDraw()&&d.presentHome(screens,all,true)&&queued.size()==2);
++    const Event oldTop=queued[0];
++    emit(d,0); top[0]=17; bot[0]=55; bot[1]=99;
++    assert(d.presentHome(screens,all,true)&&queued.size()==2);
++    // Older queued lower buffer is unmodified during a newer upper frame.
++    assert(((uint32_t*)d.p[1].buf[1].map)[0]==11);
++    assert(((uint32_t*)d.p[1].buf[0].map)[0]==0);
++    emit(d,1);
++    assert(d.presentHome(screens,empty,true)&&queued.size()==2);
++    assert(((uint32_t*)d.p[1].buf[0].map)[0]==55);
++    assert(((uint32_t*)d.p[1].buf[0].map)[1]==99);
++    events.push_back(oldTop);
++    for(const auto& q:queued) if(q.crtc==11) events.push_back({12,q.fb,q.data});
++    d.handleEvents();
++    assert(d.homeFlip.pending(0) && d.homeFlip.pending(1));
++    assert(d.lease(0)==-1 && modesets==0 && masters==0 && leaseCalls==0);
++    d.originalMenu(true);
++    assert(!d.menuOwnsLeased && d.homeFlip.anyPending() && modesets==0);
++    d.blank();
++    assert(modesets==0 && masters==0); // timed-out blank cannot overwrite BOs
++    assert(!d.present(screens,empty));  // cannot cross legacy fallback yet
++    emit(d,1);emit(d,0);
++    assert(d.leaveHome(false)&&!d.homeActive&&!d.flipPending());
++    assert(d.present(screens,empty)); // correct legacy restoration after full drain
++    emit(d,0);emit(d,1);
++    assert(!d.flipPending());
++
++    d.homeDisabled=false;
++    errorCrtc=12;errorCode=EINVAL;
++    assert(d.presentHome(screens,all,true)); // upper queued before lower refusal
++    assert(d.homeDisabled && modesets==0 && masters==0 && d.homeFlip.pending(0));
++    assert(!d.leaveHome(false));
++    emit(d,0);
++    assert(d.leaveHome(false)&&modesets==0);
++    errorCrtc=0;errorCode=0;
++    d.homeDisabled=false;
++    const int gamefd=d.lease(0);
++    assert(gamefd>=0 && leaseCalls==1 && d.leasedScreen()==0 && !d.homeActive);
++    shadow(d);
++    d.trialIsolateOriginalMenu(true);
++    d.originalMenu(true);
++    assert(d.menuOwnsLeased && !d.homeAvailable() && !d.presentHome(screens,all,true));
++    assert(d.present(screens,all) && queued.size()==1 && queued[0].crtc==11 && queued[0].fb==61);
++    assert(queued[0].data==&d.pending);
++    events.push_back(oldTop); d.handleEvents();
++    assert(d.pending==1); // stale independent cookie cannot complete a paired/overlay flip
++    assert(!d.reclaimAfterOriginalMenu());
++    emit(d,0); d.originalMenu(false);
++    assert(!d.reclaimAfterOriginalMenu()); // old lease still in kernel roster
++    close(gamefd); leaseAlive=false;
++    assert(d.reclaimAfterOriginalMenu() && !d.homeAvailable() && !d.presentHome(screens,all,true));
++    assert(!d.finishOriginalReturn() && rmCalls==0);
++    assert(d.present(screens,empty) && queued.size()==2); // first frame is always full & paired
++    assert(queued[0].data==&d.pending && queued[1].data==&d.pending);
++    emit(d,0);
++    assert(!d.finishOriginalReturn() && rmCalls==0);
++    emit(d,1);
++    assert(d.finishOriginalReturn() && rmCalls==2 && d.homeAvailable());
++    assert(!d.originalFrameWasIsolated() && !d.isolateOriginalMenu && !d.originalPanel.buf[0].fb);
++    assert(d.presentHome(screens,all,true)); emit(d,0); emit(d,1);
++    puts("PASS combined ownership: blocked HOME handoff while pending, real lease, F-only shadow, clear after two paired return completions, then resume HOME.");
++    const int nextGame=d.lease(0); assert(nextGame>=0 && leaseCalls==2);
++    shadow(d); d.trialIsolateOriginalMenu(true); d.originalMenu(true);
++    assert(d.present(screens,all)); emit(d,0); d.originalMenu(false);
++    close(nextGame); leaseAlive=false; assert(d.reclaimAfterOriginalMenu());
++    errorCrtc=12; errorCode=EINVAL;
++    assert(d.present(screens,empty) && queued.size()==1 && queued[0].crtc==11);
++    d.restore(); d.blank(); d.originalMenu(true);
++    assert(d.lease(0)==-1 && !d.menuOwnsLeased);
++    assert(modesets==0 && !d.finishOriginalReturn());
++    emit(d,0);
++    assert(!d.finishOriginalReturn() && rmCalls==2 && !d.homeAvailable());
++    const int oldfd=d.pollFd();
++    d.close(); // abandoned return revokes fd before releasing the F and Home BOs
++    assert(!d.isOpen()&&!d.flipPending()&&fcntl(oldfd,F_GETFD)==-1&&errno==EBADF);
++    assert(rmCalls==2 && !d.originalReturnPending && !d.originalPanel.buf[1].fb);
++    puts("PASS combined fallback: one rejected return panel -> no modeset, no premature F buffer removal, fd revoked before teardown.");
++    close(pipefd[1]);
++    puts("PASS actual Display production path: two lanes, stale event, timed-out lease/blank, drained fallback, EINVAL, FD revoke before queued BO cleanup.");
++}
