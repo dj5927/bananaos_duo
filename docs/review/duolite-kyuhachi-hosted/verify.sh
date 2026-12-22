@@ -84,8 +84,15 @@ for line in text.splitlines():
 assert {'libSDL2-2.0.so.0','libfluidsynth.so.3'}<=linked.keys(),linked
 CHECK
 # Do not mount /dev, enter a GPU namespace or add a ROM. Fixture opens its own memfd.
-toolchain=$(find "$out/host/bin" -maxdepth 1 -name 'aarch64-*-linux-gnu-gcc' -print -quit)
-test -n "$toolchain"
+# The compiler wrapper name is the Buildroot prefix, not GCC's target triple.
+toolchain=$(make -s --no-print-directory -C "$out" "${args[@]}" printvars VARS=TARGET_CC |
+  sed -n 's/^TARGET_CC=//p')
+name=${toolchain##*/}
+case "$name" in ""|*[!a-zA-Z0-9_.+-]*) exit 84 ;; esac
+test "$toolchain" = "$out/host/bin/$name" && test -x "$toolchain" || exit 84
+case "$("$toolchain" -dumpmachine)" in aarch64*-linux*) ;; *) exit 84 ;; esac
+{ printf 'TARGET_CC=%s\n' "$name"; "$toolchain" -dumpmachine; "$toolchain" -dumpfullversion; } \
+  | tee "$scratch/logs/compiler.txt"
 # Linux UAPI is normally staged under libdrm/{drm.h,drm_mode.h}; the
 # archived fixture uses drm/ filenames. Use only verified staged headers.
 staging="$out/staging"

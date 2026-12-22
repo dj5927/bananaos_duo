@@ -33,6 +33,50 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev unzip rsync cpio python3-dev swig libgnutls28-dev file wget curl xz-utils bzip2 patch perl texinfo time gawk libncurses-dev bsdextrautils qemu-user-static nasm
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: mesa-cache
+        with:
+          path: ${{ runner.temp }}/kyuhachi-package-proof/downloads/mesa3d-adreno/mesa-26.3.1.tar.xz
+          key: duolite-kyuhachi-mesa-4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961
+      - name: Verify and preseed the exact pinned Mesa source archive
+        id: mesa
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961
+          size=91661844
+          file=mesa-26.3.1.tar.xz
+          test "$(git -C base rev-parse HEAD)" = 2cabe0cdd7d4c7372960a8542e97284b9feccabb
+          test "$(git -C source-review rev-parse HEAD)" = 42db413a18aa86411335dd721ba3593e4a99204d
+          lock=base/overlay/buildroot/package/mesa3d-adreno/mesa3d-adreno.hash
+          pin="$(awk -v name="$file" '$1=="sha256" && $3==name {print $2}' "$lock")"
+          test "$pin" = "$expected"
+          dl="$RUNNER_TEMP/kyuhachi-package-proof/downloads/mesa3d-adreno"
+          mkdir -p "$dl"
+          valid() {
+            [[ -f "$1" && ! -L "$1" ]] &&
+            [[ "$(stat -c%s "$1")" == "$size" ]] &&
+            printf '%s  %s\n' "$expected" "$1" | sha256sum --strict -c
+          }
+          target="$dl/$file"
+          if ! valid "$target"; then
+            temp="$(mktemp "$dl/.trusted-mesa.XXXXXX")"
+            trap 'rm -f -- "$temp"' EXIT
+            downloaded=false
+            for url in \
+                https://snapshot.debian.org/file/0333660ee2f4effe66c02a3d84694a463e188051 \
+                https://archive.mesa3d.org/mesa-26.3.1.tar.xz; do
+              if curl --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 \
+                  --max-time 240 --max-filesize "$size" --retry 2 "$url" -o "$temp" && valid "$temp"; then
+                mv -fT -- "$temp" "$target"
+                echo "Verified exact Mesa source from $url"
+                downloaded=true
+                break
+              fi
+            done
+            test "$downloaded" = true
+          fi
+          valid "$target"
       - name: Build and inspect package only
         env:
           CCACHE_MAXSIZE: 2G
@@ -47,3 +91,9 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: ${{ runner.temp }}/kyuhachi-package-proof/logs/
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && steps.mesa.outcome == 'success' && steps.mesa-cache.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/kyuhachi-package-proof/downloads/mesa3d-adreno/mesa-26.3.1.tar.xz
+          key: duolite-kyuhachi-mesa-4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961
