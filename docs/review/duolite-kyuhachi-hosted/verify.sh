@@ -8,17 +8,35 @@ scratch=$(realpath -m "$3")
 cd "$base_path"
 test "$(git rev-parse HEAD)" = 2cabe0cdd7d4c7372960a8542e97284b9feccabb
 test "$(git -C "$review_path" rev-parse HEAD)" = 42db413a18aa86411335dd721ba3593e4a99204d
-test ! -e build/source && test ! -e "$scratch/out"
+test ! -e build/source
+test ! -e "$scratch/out"
 for cmd in bc cpio rsync qemu-aarch64-static readelf git make; do command -v "$cmd"; done
 mkdir -p "$scratch"/{out,logs,downloads,ccache}
 # Mesa Adreno and host Python remain transitive dependencies of the selected
 # package under the production board config: size gate before any download.
 available=$(df -Pk "$scratch" | awk 'END {print $4}')
+printf 'Initial build resources:\n'
+df -h "$scratch"
+grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+read -r _ mem_available _ < <(grep '^MemAvailable:' /proc/meminfo)
+test "$mem_available" -ge $((10*1024*1024)) || { echo 'Need at least 10 GiB available RAM before large-unit package QA'; exit 1; }
 test "$available" -ge $((25*1024*1024)) || { echo 'Need at least 25GiB free before package-only build'; exit 1; }
 original_version=$(git hash-object VERSION)
 patch="$review_path/docs/review/duolite-kyuhachi/duo-alpha3-kyuhachi-source-trial.patch"
 printf '%s  %s\n' 1a35eb3ef065e5d5a0774af0e54dac5d71ac52de28a009dea4d994022bf94a38 "$patch" | sha256sum -c
 git apply --check "$patch"; git apply "$patch"
+repair="$proof/repair-inputs.py"
+printf '%s  %s\n' 195cca3b6b8c9be0e0f652b2db92b332c7abedd0b409b12aa55a780827d337d1 "$repair" | sha256sum -c
+install -m644 "$repair" overlay/tools/duolite/kyuhachi-repair-inputs.py
+python3 - overlay/tools/duolite/build-kyuhachi.py <<'HOOK'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); s=p.read_text(); anchor="    extract(root)\n    adapt(root,staging)"
+assert s.count(anchor)==1
+s=s.replace(anchor, "    extract(root)\n    from runpy import run_path\n    repair_tools=run_path(str(Path(__file__).with_name('kyuhachi-repair-inputs.py')))\n    repair_tools['repair'](root, staging)\n    adapt(root,staging)\n    repair_tools['serialize_large_unit'](root)",1)
+compile(s,str(p),"exec")
+p.write_text(s)
+HOOK
 test "$(git hash-object VERSION)" = "$original_version"
 git diff --exit-code -- VERSION .github/workflows overlay/buildroot/board/duolite
 python3 scripts/prepare.py
@@ -38,7 +56,26 @@ grep -q '^BR2_PACKAGE_SDL2_OPENGLES=y$' "$out/.config"
 cp "$out/.config" "$scratch/logs/config.opt-in"
 printf 'Build one native package plus dependency closure only; no firmware targets\n'
 # PARALLEL_JOBS is deliberately low for donor compilation and Mesa/host Python.
+set +e
 make -C "$out" "${args[@]}" BR2_JLEVEL=2 banana-kyuhachi 2>&1 | tee "$scratch/logs/package.log"
+status=${PIPESTATUS[0]}
+set -e
+if (( status )); then
+  python3 - "$out/build" "$scratch/logs/compile-failures.txt" <<'BUILD_LOGS'
+import pathlib, re, sys
+root, out = map(pathlib.Path, sys.argv[1:])
+parts=[]
+for base in sorted(root.glob("banana-kyuhachi-*/arm-build")):
+    for f in [base/"last-failed.txt", base/"hybrid-diagnostic/link.log", base/"hybrid-diagnostic/ownership.txt", *sorted((base/"logs").glob("*.log"))]:
+        if f.is_file() and not f.is_symlink() and f.stat().st_size and len(parts)<36:
+            with f.open("rb") as inp:
+                lines=inp.read(64*1024).decode(errors="replace")
+            if f.name in {"last-failed.txt","link.log","ownership.txt"} or re.search(r"fatal error:|error:|undefined reference", lines, re.I):
+                parts.append("=== "+f.name+" ===\n"+lines)
+out.write_text("\n".join(parts) if parts else "No donor compiler stderr captured.\n")
+BUILD_LOGS
+  exit "$status"
+fi
 target="$out/target"
 runtime=usr/lib/banana/kyuhachix/runtime-0.8.1-duolite
 binary="$target/$runtime/kyuhachi-x"

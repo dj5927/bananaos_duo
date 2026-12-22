@@ -2,7 +2,7 @@ name: Duo Lite Kyuhachi package-only proof
 on:
   push:
     branches: ['review/duolite-kyuhachi-package-only']
-    paths: ['.github/workflows/kyuhachi-package-proof.yml']
+    paths: ['.github/workflows/kyuhachi-package-proof.yml', 'docs/review/duolite-kyuhachi-hosted/**']
 permissions:
   contents: read
 concurrency:
@@ -77,6 +77,13 @@ jobs:
             test "$downloaded" = true
           fi
           valid "$target"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ runner.temp }}/kyuhachi-package-proof/downloads/banana-kyuhachi/*.tar.gz
+            ${{ runner.temp }}/kyuhachi-package-proof/ccache
+          key: duolite-kyuhachi-donor-opt-in-v1
+          restore-keys: duolite-kyuhachi-donor-opt-in-
       - name: Build and inspect package only
         env:
           CCACHE_MAXSIZE: 2G
@@ -97,3 +104,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/kyuhachi-package-proof/downloads/mesa3d-adreno/mesa-26.3.1.tar.xz
           key: duolite-kyuhachi-mesa-4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: always() && steps.mesa.outcome == 'success'
+        with:
+          path: |
+            ${{ runner.temp }}/kyuhachi-package-proof/downloads/banana-kyuhachi/*.tar.gz
+            ${{ runner.temp }}/kyuhachi-package-proof/ccache
+          key: duolite-kyuhachi-donor-opt-in-${{ github.run_id }}-${{ github.run_attempt }}
