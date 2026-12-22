@@ -1,0 +1,192 @@
+--- a/ui/src/sound.cpp
++++ b/ui/src/sound.cpp
+@@ -77,7 +77,8 @@
+ 	}
+ #endif
+ 
+-	Sound::Sound(const std::string& dir, bool forceTrace)
++	Sound::Sound(const std::string& dir, bool forceTrace, bool fastWake)
++		: duoWakeRecovery(fastWake)
+ 	{
+ 		const char* setting = std::getenv("BANANA_MENU_AUDIO_TRACE");
+ 		trace = forceTrace || (setting && std::strcmp(setting, "1") == 0);
+@@ -286,13 +287,41 @@
+ 				at = 0;
+ 				lastSound = now;
+ 			}
+-			else if (warm && !pcm)
++			else if (!cur && !under && warm && (!pcm || duoWakeRecovery))
+ 			{
+-				if (!openDev(*warm, "prime")) continue;
+-				warmOnly = true;
+-				warmUntil = std::chrono::steady_clock::now() + PRIME_WINDOW;
++				// Resume an already-open but suspended PCM on this worker, not
++				// during the user cue. A healthy PCM keeps its original deadline.
++				bool repaired = false;
++				if (pcm && duoWakeRecovery)
++				{
++					const auto state = snd_pcm_state(pcm);
++					if (state == SND_PCM_STATE_SUSPENDED || state == SND_PCM_STATE_XRUN)
++					{
++						const auto started = std::chrono::steady_clock::now();
++						const int rc = snd_pcm_prepare(pcm);
++						if (trace) std::fprintf(stderr, "menu-audio wake_prepare_ms=%lld rc=%d\n",
++							(long long)millis(std::chrono::steady_clock::now() - started), rc);
++						if (rc < 0) closeDev();
++						else repaired = true;
++					}
++					else if (state == SND_PCM_STATE_DISCONNECTED) closeDev();
++				}
++				if (!pcm)
++				{
++					{
++						std::lock_guard<std::mutex> l(m);
++						if (closeNow || stop) continue;
++					}
++					if (!openDev(*warm, "prime")) continue;
++					repaired = true;
++				}
++				if (repaired)
++				{
++					warmOnly = true;
++					warmUntil = std::chrono::steady_clock::now() + PRIME_WINDOW;
++				}
+ 			}
+-			else if (!cur && !under && (warmOnly ? now >= warmUntil : now - lastSound >= QUIET))
++			if (!next && !cur && !under && (warmOnly ? now >= warmUntil : now - lastSound >= QUIET))
+ 			{ closeDev(); continue; }
+ 			// the jack changed while the stream runs (every 250 ms): the next sound opens where sound plays now
+ 			if (++routeCheck >= 25) { routeCheck = 0; if (routeId() != routeLoaded) { closeDev(); cur = under = nullptr; continue; } }
+@@ -346,24 +375,33 @@
+ 			}
+ 			else if (tail > 0) tail--;
+ 			auto progress = std::chrono::steady_clock::now();
+-			bool retriedSuspend = false;
++			bool retriedSuspend = false, retriedDuoError = false;
++			constexpr auto RELEASE_GRACE = std::chrono::milliseconds(30);
++			constexpr auto DUO_STALL = std::chrono::milliseconds(160);
+ 			while (frames > 0)
+ 			{
+ 				snd_pcm_sframes_t w = snd_pcm_writei(pcm, p, (snd_pcm_uframes_t)frames);
+ 				if (w == -EAGAIN || w == 0)
+ 				{
+-					bool stopping;
+-					{ std::lock_guard<std::mutex> l(m); stopping = stop; }
+-					// A stalled DSP stream must not trap this worker in writei:
+-					// it still has to release the PCM when the jack or app changes.
++					bool stopping, releasing;
++					{ std::lock_guard<std::mutex> l(m); stopping = stop; releasing = closeNow; }
++					const auto stalled = std::chrono::steady_clock::now() - progress;
++					// Successful writes still play the launch chime and normal tail.
++					// Only a no-progress Duo stream yields early to game handoff.
+ 					if (stopping || routeId() != routeLoaded ||
+-					    std::chrono::steady_clock::now() - progress > std::chrono::milliseconds(500))
++					    (duoWakeRecovery && releasing && stalled >= RELEASE_GRACE) ||
++					    stalled >= (duoWakeRecovery ? DUO_STALL : std::chrono::milliseconds(500)))
+ 					{ closeDev(); cur = under = nullptr; break; }
+-					snd_pcm_wait(pcm, 20);
++					snd_pcm_wait(pcm, duoWakeRecovery ? 10 : 20);
+ 					continue;
+ 				}
+ 				if (w < 0)
+ 				{
++					// Even if recover() returns success, repeated errors without a
++					// sample accepted are not progress. Never spin on a failed DSP.
++					if (duoWakeRecovery && retriedDuoError)
++					{ closeDev(); cur = under = nullptr; break; }
++					retriedDuoError = true;
+ 					if (recoverMenuPcm((int)w, retriedSuspend, [&] {
+ 						const auto started = std::chrono::steady_clock::now();
+ 						const int rc = snd_pcm_prepare(pcm);
+@@ -375,7 +413,7 @@
+ 					{ closeDev(); cur = under = nullptr; break; }
+ 					continue;
+ 				}
+-				retriedSuspend = false;
++				retriedSuspend = retriedDuoError = false;
+ 				if (markFirst && writingCue)
+ 				{
+ 					timespec stamp{};
+--- a/ui/src/sound.h
++++ b/ui/src/sound.h
+@@ -24,7 +24,7 @@
+ 	class Sound
+ 	{
+ 	public:
+-		explicit Sound(const std::string& dir, bool forceTrace = false);
++		explicit Sound(const std::string& dir, bool forceTrace = false, bool duoWakeRecovery = false);
+ 		~Sound();
+ 		void play(const std::string& name, bool closeAfter = false);	// closeAfter: the device closed once it has played
+ 		void playBase(const std::string& name) { play("base:" + name); }	// the menu's own sound, not the theme's
+@@ -46,6 +46,7 @@
+ 		std::shared_ptr<const Clip> priming;
+ 		std::chrono::steady_clock::time_point queuedAt;
+ 		bool trace = false;
++		const bool duoWakeRecovery;
+ 		bool stop = false, closeNow = false, closeAfterQueued = false;
+ 		void run();
+ 	};
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3403,6 +3403,7 @@
+ 	sigaction(SIGINT, &sa, nullptr);
+ 	sigaction(SIGUSR1, &sa, nullptr);	// bananad after a resume: draw everything again
+ 	sigaction(SIGUSR2, &sa, nullptr);	// bananad after a volume or brightness key: the level card (/run/banana/osd)
++	sigaction(SIGURG, &sa, nullptr);	// bananad after an ordinary Duo idle undim, NOT a suspend/resume
+ 	signal(SIGPIPE, SIG_IGN);
+ 
+ 	Display disp;
+@@ -3439,12 +3440,13 @@
+ 	if (!speakereq::applySaved(o.data, speakereq::shareDir(o.assets)))
+ 		logf("speaker EQ: %s can't be written", speakereq::livePath().c_str());
+ 
+-	Sound sound(o.assets + "/sounds", duoLatencyTrace);
++	const char* primeAudio = std::getenv("BANANA_DUOLITE_MENU_AUDIO_PRIME");
++	const bool duoMenuPrime = banana::detectBoard() == "duolite" &&
++		(!primeAudio || std::strcmp(primeAudio, "1") == 0);
++	Sound sound(o.assets + "/sounds", duoLatencyTrace, duoMenuPrime);
+ 	FrameStats fstat;
+ 	ClockBoost boost;
+ 	sound.enabled = settings["sounds"] != "off"; sound.gain = settings["sounds"] == "quiet" ? 0.4f : 1.0f;
+-	const char* primeAudio = std::getenv("BANANA_DUOLITE_MENU_AUDIO_PRIME");
+-	const bool duoMenuPrime = primeAudio && std::strcmp(primeAudio, "1") == 0 && banana::detectBoard() == "duolite";
+ 	// (a library's cue is a launch animation's: its sound the last before the game, so the device closes once it has played)
+ 	lib.onCue = [&sound](const std::string& n) { sound.play(n, true); };
+ 
+@@ -5898,6 +5900,11 @@
+ 						std::lock_guard<std::mutex> l(worker.uiLock);
+ 						be.invalidate(); ui->dataChanged(); dirty = true; batteryDue = true;
+ 					}
++					if (c == SIGURG && !quit && duoMenuPrime && disp.isOpen())
++					{
++						if (duoLatencyTrace) logf("duo-latency event=ordinary-undim-prime clock_ms=%.0f", nowMs());
++						sound.prime();
++					}
+ 					if (c == SIGUSR2 && readOsd()) dirty = true;
+ 				}
+ 			}
+--- a/system/bananad/bananad.c
++++ b/system/bananad/bananad.c
+@@ -1873,8 +1873,20 @@
+ 	dimmed = 0;
+ 	unlink("/run/banana/dim");
+ 	rec("screen", "undimmed");
+-	if (duolite && !in_sleep && access("/run/banana/duo-menu-latency-trial", F_OK) == 0)
+-		say("duo-latency event=backlight-undim clock_ms=%.0f prime_requested=0", mono() * 1000.0);
++	if (duolite && !in_sleep)
++	{
++		// A real suspend already has SIGUSR1. This is only the ordinary
++		// dim-to-visible menu event; never open menu PCM during a game.
++		// Older UI builds ignore SIGURG, and no backlight/codec policy moves.
++		int sent = 0;
++		if (!pid_of("/run/banana/game.pid"))
++		{
++			const pid_t ui = ui_pid();
++			if (ui > 1) sent = kill(ui, SIGURG) == 0;
++		}
++		if (access("/run/banana/duo-menu-latency-trial", F_OK) == 0)
++			say("duo-latency event=backlight-undim clock_ms=%.0f prime_notice_sent=%d", mono() * 1000.0, sent);
++	}
+ }
+ 
+ /* A saved level under 5% (in thousandths) is never one a person chose: the Settings rows go down to 10% and F + volume
