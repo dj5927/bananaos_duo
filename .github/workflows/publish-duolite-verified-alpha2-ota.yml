@@ -1,0 +1,92 @@
+name: Publish exact verified Duo Lite alpha.2 test OTA
+on:
+  push:
+    branches: ['release/duolite-080-alpha2-ota-50941054996']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: duolite-publish-v0.8.0-alpha.2
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: dj5927/bananaos_duo
+  BUILD_RUN: '50941054996'
+  BUILD_JOB: '157261198836'
+  ARTIFACT: '17501824637'
+  SOURCE: 35b612d94d88a90bc1039cb5980eef37e9087487
+  ZIP_SHA: 12e8f8370123c1dfe4e01145f57a5bb67d3747923d211ad8ccf0a2cd71052ada
+  ZIP_SIZE: '2755131507'
+  VERSION: 0.8.0-alpha.2
+  TAG: v0.8.0-alpha.2
+jobs:
+  qualify:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/release/duolite-080-alpha2-ota-50941054996'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    outputs:
+      ota: ${{ steps.gate.outputs.ota }}
+      image: ${{ steps.gate.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+      - name: Check exact source delta and rejection fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          python3 -B scripts/release-alpha2/acceptance.py --source-only
+          python3 -B -m unittest discover -s scripts/release-alpha2 -v
+          if ! command -v unsquashfs >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends squashfs-tools
+          fi
+      - name: Verify immutable artifact transport, scope and firmware component hashes
+        shell: bash
+        run: bash scripts/release-alpha2/fetch.sh "$RUNNER_TEMP/alpha2"
+      - name: Verify alpha.1 to exact alpha.2 A/B and corresponding source
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/alpha2"
+          stock="$work/banana-duolite-0.8.0-alpha.1.update.tar"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --retry-all-errors --max-time 450 \
+            --max-filesize 1241513984 \
+            "https://github.com/$GH_REPO/releases/download/v0.8.0-alpha.1/banana-duolite-0.8.0-alpha.1.update.tar" -o "$stock"
+          expected_ota="$(jq -er '.otaSha256' "$work/pins.json")"
+          expected_image="$(jq -er '.imageSha256' "$work/pins.json")"
+          python3 -B scripts/release-alpha2/acceptance.py --stock "$stock" --dist "$work/dist" \
+            --scratch "$work" --unsquashfs "$(command -v unsquashfs)" \
+            --ota-sha256 "$expected_ota" --image-sha256 "$expected_image" | tee "$work/acceptance.log"
+          tail -n 1 "$work/acceptance.log" | jq -e --arg ota "$expected_ota" --arg image "$expected_image" '
+            .state=="offline_file_backed_acceptance_passed" and .otaSha256==$ota and .kernelImageSha256==$image'
+          printf 'ota=%s\nimage=%s\n' "$expected_ota" "$expected_image" >> "$GITHUB_OUTPUT"
+          printf 'File-backed A/B qualified OTA: `%s`\n\nNative PMF Image: `%s`\n' \
+            "$expected_ota" "$expected_image" >> "$GITHUB_STEP_SUMMARY"
+  publish-test-ota:
+    needs: qualify
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/release/duolite-080-alpha2-ota-50941054996'
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      ACCEPTED_OTA: ${{ needs.qualify.outputs.ota }}
+      ACCEPTED_IMAGE: ${{ needs.qualify.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+          fetch-depth: 0
+      - name: Re-fetch original sealed artifact and rederive accepted pins
+        shell: bash
+        run: bash scripts/release-alpha2/fetch.sh "$RUNNER_TEMP/alpha2"
+      - name: Verify draft assets, publish to trial, and verify public bytes and stable isolation
+        shell: bash
+        run: bash scripts/release-alpha2/publish.sh "$RUNNER_TEMP/alpha2"
