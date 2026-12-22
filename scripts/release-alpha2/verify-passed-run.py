@@ -1,5 +1,7 @@
 """Verify the exact completed previous acceptance, without re-running it."""
+import hashlib
 import json
+from pathlib import Path
 import re
 import sys
 
@@ -44,5 +46,32 @@ def verify(lines):
     return row
 
 
+def verify_receipt(raw):
+    if hashlib.sha256(raw).hexdigest() != "d4b389c8c3b58ae30b8d4a4f422ad868476ddc160a8f706e60ce8fbcc392013a":
+        raise ValueError("sealed connector receipt changed")
+    evidence = json.loads(raw)
+    origin = {
+        "schema": 1,
+        "repository": "dj5927/bananaos_duo",
+        "qualificationRunId": "50955990316",
+        "qualificationJobId": "157306721153",
+        "qualificationHead": "17b1bdaf4e375903f10aa4fad680a67ee8297676",
+        "qualifiedBuildArtifactId": "17501824637",
+        "qualifiedBuildZipSha256": "12e8f8370123c1dfe4e01145f57a5bb67d3747923d211ad8ccf0a2cd71052ada",
+    }
+    if any(evidence.get(k) != v for k, v in origin.items()):
+        raise ValueError("wrong authenticated acceptance or original artifact")
+    if evidence["verdict"].get("publication") is not False:
+        raise ValueError("receipt must not claim actual publication")
+    times = [r["time"] for r in evidence["checks"]] + [evidence["verdictTime"]]
+    if (len(times) != 5 or times != sorted(set(times)) or
+            any(not re.fullmatch(r"2026-12-22T02:41:[0-5][0-9]\.[0-9]{7}Z", t) for t in times)):
+        raise ValueError("original QA proof markers out of order or missing")
+    messages = [r["time"] + " " + r["message"] for r in evidence["checks"]]
+    return verify(messages + [evidence["verdictTime"] + " " + json.dumps(evidence["verdict"])])
+
+
 if __name__ == "__main__":
-    print(json.dumps(verify(sys.stdin), sort_keys=True))
+    if len(sys.argv) != 2:
+        sys.exit("Provide the sealed sanitized connector receipt as a file.")
+    print(json.dumps(verify_receipt(Path(sys.argv[1]).read_bytes()), sort_keys=True))

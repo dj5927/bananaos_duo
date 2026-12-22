@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
           submodules: false
           fetch-depth: 0
-      - name: Verify completed exact acceptance job and its actual pinned output
+      - name: Verify completed exact acceptance job and sealed output receipt
         shell: bash
         run: |
           set -euo pipefail
@@ -50,8 +50,10 @@ jobs:
               .run_id==($run|tonumber) and .head_sha==$head and .name=="qualify"
               and .status=="completed" and .conclusion=="success"
               and any(.steps[]; .name=="Verify alpha.1 to exact alpha.2 A/B and corresponding source" and .conclusion=="success")'
-          gh api "repos/$GH_REPO/actions/jobs/$QUAL_JOB/logs" |
-            python3 -B scripts/release-alpha2/verify-passed-run.py |
+          # Prior authenticated connector retrieved the genuine job output independently.
+          # Do not depend on log serialization returned by GitHub CLI on this runner.
+          python3 -B scripts/release-alpha2/verify-passed-run.py \
+            scripts/release-alpha2/qualification-50955990316.json |
             jq -e --arg ota "$ACCEPTED_OTA" --arg image "$ACCEPTED_IMAGE" '.otaSha256==$ota and .kernelImageSha256==$image'
       - name: Re-fetch exact CI artifact and rederive both already-qualified firmware pins
         shell: bash

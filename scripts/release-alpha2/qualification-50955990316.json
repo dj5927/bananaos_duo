@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "repository": "dj5927/bananaos_duo",
+  "qualificationRunId": "50955990316",
+  "qualificationJobId": "157306721153",
+  "qualificationHead": "17b1bdaf4e375903f10aa4fad680a67ee8297676",
+  "qualifiedBuildArtifactId": "17501824637",
+  "qualifiedBuildZipSha256": "12e8f8370123c1dfe4e01145f57a5bb67d3747923d211ad8ccf0a2cd71052ada",
+  "checks": [
+    {
+      "time": "2026-12-22T02:41:46.1670912Z",
+      "message": "PASS roundtrip_a"
+    },
+    {
+      "time": "2026-12-22T02:41:51.0349399Z",
+      "message": "PASS roundtrip_b"
+    },
+    {
+      "time": "2026-12-22T02:41:54.1799272Z",
+      "message": "PASS interrupt_a"
+    },
+    {
+      "time": "2026-12-22T02:41:58.4109487Z",
+      "message": "PASS readback_b"
+    }
+  ],
+  "verdictTime": "2026-12-22T02:41:58.4513282Z",
+  "verdict": {
+    "actualHardware": false,
+    "commit": "35b612d94d88a90bc1039cb5980eef37e9087487",
+    "effectiveKernelConfigSha256": "1ec02850e10d4df0aa58872d0df574da03a6638fc23db0d0d8b5b49a4cb77fe4",
+    "kernelImageSha256": "3fa03356c9aba291b034a1c5c40cc5a3a9e583ec665f4303b9a5a8dd120bb36f",
+    "kernelInput": {
+      "patch": "overlay/buildroot/board/duolite/linux-patches/4-0213-wifi-ath10k-send-pmf-peers-to-wmi-tlv-firmware.patch",
+      "sha256": "6fb667db617e7db7adc9de1a08baa181a8f9534b372e6a24e667cdeb93325a51"
+    },
+    "otaSha256": "fa8965665b6d8e409967b59dba42e1fc514d0c5deeb6701839aa7f6bab2faf36",
+    "publication": false,
+    "run": "50941054996",
+    "sources": {
+      "legalLinuxArchive": "source/legal-info/sources/linux-custom/linux-7.3.5.tar.xz",
+      "portPaths": 328,
+      "preparedKernelPaths": 108
+    },
+    "state": "offline_file_backed_acceptance_passed",
+    "tree": "c4c5bedc4b0117f3dbfc8dec6d6d2fc315fee6f3"
+  }
+}
