@@ -1,0 +1,98 @@
+diff --git a/standalone/front/peel.c b/standalone/front/peel.c
+index aa259d3..d04523a 100644
+--- a/standalone/front/peel.c
++++ b/standalone/front/peel.c
+@@ -1145,8 +1145,18 @@ static uint16_t pad_raw(void) {
+ static uint16_t game_buttons(void) { return pad_raw() & ~resume_mask; }
+ static long rss_kb(void);
+ #include "diagnostic.h"
++/* Only a future validated two-panel presenter may arm physical input.
++ * Keep this off until ownership/role/calibration have all been accepted. */
++#include "duo_touch.h"
++static int duo_lower_touch_armed;
++static int touch_frame(double *fx, double *fy);
++static int duo_game_touch(void) {
++    double fx, fy;
++    if (!duo_lower_touch_armed) return game_touch();
++    return t_down && !menu_touch_block && touch_frame(&fx, &fy);
++}
+ static void game_input_poll(void) {
+-    int previous=game_buttons(),touching=game_touch();
++    int previous=game_buttons(),touching=duo_game_touch();
+     input_poll();
+     resume_mask &= pad_raw(); // Also reconcile snapshots after SYN_DROPPED.
+     uint16_t buttons=game_buttons();
+@@ -1158,10 +1168,10 @@ static void game_input_poll(void) {
+         map_controls.dx=map_controls.dy=map_controls.rdx=map_controls.rdy=0;
+     }else {
+         mapped=map_sticks(&map_controls,buttons,stick[0],stick[1],tilt.enabled?buttons&tilt.button:0,stick[2],stick[3]);
+-        pointer_touch(&map_controls.pointer,&mapped,game_touch());
++        pointer_touch(&map_controls.pointer,&mapped,duo_game_touch());
+         if(diagnostic_enabled)diagnostic_axes(tilt.enabled && (buttons&tilt.button));
+     }
+-    if(!f_held && !pause_active && !menu_req && ((buttons & ~previous) || (game_touch() && !touching))) {
++    if(!f_held && !pause_active && !menu_req && ((buttons & ~previous) || (duo_game_touch() && !touching))) {
+         uint64_t ts=(uint64_t)(now()*1000000);
+         pthread_mutex_lock(&mx);
+         meter_input(&meter,ts,frame_no+1);
+@@ -1177,7 +1187,15 @@ static uint16_t pad_state(void) {
+ }
+ // 터치 위치를 프레임 픽셀로 (3DS 아래 화면 안으로 잘라서). 1 = 됨
+ static int touch_frame(double *fx, double *fy) {
+-    int sx, sy, sw, sh, dx, dy, dw, dh; screen_rect(1, &sx, &sy, &sw, &sh); panel_rect(1, &dx, &dy, &dw, &dh);
++    int sx, sy, sw, sh, dx, dy, dw, dh; screen_rect(1, &sx, &sy, &sw, &sh);
++    if (duo_lower_touch_armed) {
++        // Physical DP-1 is unrotated. Do not route DSI touch when swapped.
++        if (screens_swapped) return 0;
++        return duo_lower_touch(t_x, t_y, t_minx, t_maxx, t_miny, t_maxy,
++                              scr[1].mode.hdisplay, scr[1].mode.vdisplay,
++                              sx, sy, sw, sh, fx, fy);
++    }
++    panel_rect(1, &dx, &dy, &dw, &dh);
+     double px = (double)(t_x - t_minx) / (t_maxx - t_minx) * (PW - 1), py = (double)(t_y - t_miny) / (t_maxy - t_miny) * (PH - 1);
+     if (top_touch_active()) {
+         px = (double)(top_touch.x - top_touch.minx) / (top_touch.maxx - top_touch.minx) * (PW - 1);
+@@ -1193,11 +1211,11 @@ static int16_t input_state(unsigned port, unsigned dev, unsigned idx, unsigned i
+     if (dev == RETRO_DEVICE_ANALOG && idx < 2 && id < 2) { int a = have_auto && idx == 0 ? auto_stick(id) : 0; return a ? (int16_t)a : idx ? (id ? mapped.ry : mapped.rx) : id ? mapped.y : mapped.x; }
+     if (dev == RETRO_DEVICE_POINTER) {
+         int ax = 0, ay = 0, at = have_auto && auto_on(20, &ax, &ay);
+-        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return game_touch() || at;
++        if (id == RETRO_DEVICE_ID_POINTER_PRESSED) return duo_game_touch() || at;
+         // 아래 패널 전체 = 3DS 아래 화면. 코어는 프레임 전체(400x480)를 -0x7fff..0x7fff 로 받는다
+         double fx, fy;
+         if (at) { int sx, sy, sw, sh; screen_rect(1, &sx, &sy, &sw, &sh); fx = sx + (ax + 0.5) * sw / 320.0; fy = sy + (ay + 0.5) * sh / 240.0; }
+-        else touch_frame(&fx, &fy);
++        else if (!touch_frame(&fx, &fy)) return 0;
+         double v = id == RETRO_DEVICE_ID_POINTER_X ? (fx + 0.5) / FW : (fy + 0.5) / FH;
+         int r = (int)(v * 0xfffe) - 0x7fff;
+         return (int16_t)(r ? r : 1);
+diff --git a/standalone/front/duo_touch.h b/standalone/front/duo_touch.h
+new file mode 100644
+index 0000000..6393cf2
+--- /dev/null
++++ b/standalone/front/duo_touch.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef PEEL_DUO_TOUCH_H
++#define PEEL_DUO_TOUCH_H
++/* Input is a calibrated lower-panel touch, output is a pixel in the guest atlas.
++ * The upper panel's scanout rotation must not be applied here. */
++static inline int duo_lower_touch(int x,int y,int min_x,int max_x,int min_y,int max_y,
++                                  int panel_w,int panel_h,int sx,int sy,int sw,int sh,
++                                  double *fx,double *fy) {
++    if (!fx || !fy || max_x<=min_x || max_y<=min_y ||
++        x<min_x || x>max_x || y<min_y || y>max_y ||
++        panel_w<2 || panel_h<2 || sx<0 || sy<0 || sw<2 || sh<2) return 0;
++    int dw=panel_w,dh=panel_h;
++    if ((double)dw * sh > (double)dh * sw) dw=(int)((double)dh*sw/sh);
++    else dh=(int)((double)dw*sh/sw);
++    if (dw<2 || dh<2) return 0;
++    const int dx=(panel_w-dw)/2,dy=(panel_h-dh)/2;
++    const double px=((double)x-min_x)/((double)max_x-min_x)*(panel_w-1);
++    const double py=((double)y-min_y)/((double)max_y-min_y)*(panel_h-1);
++    if (px<dx || py<dy || px>dx+dw-1 || py>dy+dh-1) return 0;
++    *fx=sx+(px-dx)*(sw-1)/(dw-1);
++    *fy=sy+(py-dy)*(sh-1)/(dh-1);
++    return 1;
++}
++#endif
