@@ -29,6 +29,7 @@ test: prepare
 	python3 -B build/source/tools/duolite/test-bananafront-opt-in.py
 	python3 -B build/source/system/tests/port-gpu-duolite-test.py
 	python3 -B build/source/system/tests/duolite-nanods-routing-test.py
+	sh tests/test-fmenu-return.sh
 	bash build/source/ui/tests/update-apply.sh
 	python3 build/source/system/bananad/tests/test-duolite-hardware.py
 	python3 build/source/tools/duolite/test-clock.py

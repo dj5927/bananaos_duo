@@ -1,0 +1,253 @@
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -70,7 +70,12 @@
+ 		void rpgMenuClose();
+ 		int leasedScreen() const { return leased; }
+         // Only while the leased renderer is paused and stopped by the OS host.
+-        void originalMenu(bool on) { menuOwnsLeased = on; }
++        void originalMenu(bool on);
++        void trialIsolateOriginalMenu(bool on) { isolateOriginalMenu = on; }
++        bool originalFrameWasIsolated() const { return isolatedOriginalPresented; }
++        bool reclaimAfterOriginalMenu();
++        void discardOriginalMenuBuffers(); // after a fresh Home frame was latched
++
+ 		// the display controller's interrupt storm (VOP2 POST_BUF_EMPTY, a panel's scanout underflowing ~100k times a
+ 		// second, seen after RetroArch's leased panel was given back): measured over 200 ms, and when it storms both
+ 		// CRTCs are switched off and on again, the one thing that ends it. The rate after, or -1 when it was calm.
+@@ -96,6 +101,9 @@
+ 		int canvasW[2] = {};
+ 		int lightWaiting = 0;	// lightBoth's flips still to come (a member: an event late past its wait lands here)
+ 		Panel p[2];
++        Panel originalPanel;
++        bool isolateOriginalMenu = false, isolatedOriginalPresented = false;
++        uint32_t singleLessee = 0;
+ 		bool duoLeased=false;
+ 		bool panelLeased(int s) const { return duoLeased || (s == leased && !menuOwnsLeased); }
+ 		uint32_t leasedPrimary=0, leasedOverlay=0;
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -516,10 +516,64 @@
+ 		return r == 0 ? "" : std::string("setting the table: ") + strerror(e);
+ 	}
+ 
++    void Display::originalMenu(bool on)
++    {
++        menuOwnsLeased = on;
++        if (!on || !isolateOriginalMenu || fd < 0 || leased != 0 || duoLeased ||
++            originalPanel.buf[0].fb)
++            return;
++        // RA may restore the pre-launch FB by *ID*. Writing F-menu pixels to
++        // either of the normal menu buffers changes what that ID will show.
++        auto& top = p[0];
++        originalPanel = Panel();
++        originalPanel.rotation = top.rotation;
++        originalPanel.width = top.width;
++        originalPanel.height = top.height;
++        if (!makeBuf(originalPanel.buf[0], top.width, top.height) ||
++            !makeBuf(originalPanel.buf[1], top.width, top.height)) {
++            displayLog("F menu: isolated buffers unavailable; using legacy hand-off");
++            discardOriginalMenuBuffers();
++            isolateOriginalMenu = false;
++        }
++    }
++
++    void Display::discardOriginalMenuBuffers()
++    {
++        for (auto& b : originalPanel.buf)
++            freeBuf(b);
++        originalPanel = Panel();
++    }
++
++    bool Display::reclaimAfterOriginalMenu()
++    {
++        if (fd < 0 || leased != 0 || duoLeased || menuOwnsLeased || pending ||
++            rpgFd >= 0 || !singleLessee || !isolatedOriginalPresented ||
++            drmIsMaster(fd) != 1)
++            return false;
++        // The launcher is reaped, but only the kernel can confirm that a
++        // descendant or another holder is not still keeping the old lease.
++        drmModeLesseeListPtr roster = drmModeListLessees(fd);
++        if (!roster)
++            return false;
++        const bool released = std::find(roster->lessees, roster->lessees + roster->count,
++               singleLessee) == roster->lessees + roster->count;
++        drmFree(roster);
++        if (!released)
++            return false;
++        leased = -1;
++        singleLessee = leasedPrimary = leasedOverlay = 0;
++        // Never modeset the continuously owned lower panel here. Its old
++        // framebuffer stays scanned out until the freshly rendered Home flip.
++        return true;
++    }
++
+ 	void Display::close()
+ 	{
+ 		rpgMenuClose();
+ 		if (fd < 0) return;
++        discardOriginalMenuBuffers();
++        isolateOriginalMenu = isolatedOriginalPresented = false;
++        singleLessee = 0;
+ 		for (auto& pn : p) { freeBuf(pn.buf[0]); freeBuf(pn.buf[1]); }
+ 		::close(fd);	// (a lease ends with its lessor's master)
+ 		fd = -1;
+@@ -535,10 +589,12 @@
+ 		submitted = false;
+ 		if (fd < 0 || pending) return false;
+ 		bool any = false;
++        const bool original = menuOwnsLeased && isolateOriginalMenu && leased == 0 &&
++            originalPanel.buf[0].fb && originalPanel.buf[1].fb;
+ 		for (int s = 0; s < 2; s++)
+ 		{
+-			if (panelLeased(s)) continue;	// a game draws there
+-			Panel& pn = p[s];
++			if (panelLeased(s) || (original && s != 0)) continue;
++			Panel& pn = original ? originalPanel : p[s];
+ 			// the hidden buffer missed what changed since it was shown: this frame's part and the last frame's
+ 			int back = pn.front ^ 1;
+ 			Damage d = dmg[s];
+@@ -587,12 +643,13 @@
+ 				for (int y = d.y0; y < d.y1; y++)
+ 					memcpy(bf.map + (size_t)y * bf.pitch + (size_t)d.x0 * 4, screens[s] + (size_t)y * sw + d.x0, n);
+ 			pn.missed[pn.front].add(dmg[s]);	// the buffer going hidden misses this frame (and a repaint asked for: colours)
+-			if (drmModePageFlip(fd, pn.crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
++			if (drmModePageFlip(fd, p[s].crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, &pending) == 0)
+ 			{
+ 				pending++;
+ 				pn.front = back;
+ 				any = true;
+ 				submitted = true;
++                if (original) isolatedOriginalPresented = true;
+ 			}
+ 			else
+ 			{
+@@ -604,7 +661,10 @@
+ 				pn.transformedValid[0] = pn.transformedValid[1] = false;
+ 				drmSetMaster(fd);
+ 				if (!setCrtc(s, bf.fb, "flip fallback")) failedSets++;
+-				else submitted = true;
++				else {
++                    submitted = true;
++                    if (original) isolatedOriginalPresented = true;
++                }
+ 				pn.front = back;
+ 			}
+ 		}
+@@ -681,7 +741,7 @@
+ 		leasedPrimary=leasedOverlay=0;
+ 		if (l < 0 && over) l = drmModeCreateLease(fd, objs, 3, 0, &lessee);
+ 		else if (l >= 0) leasedOverlay=over;
+-		if (l >= 0) { leased = s; leasedPrimary=plane; }
++		if (l >= 0) { leased = s; leasedPrimary=plane; singleLessee=lessee; }
+ 		else if (moved) applyColors(0);
+ 		return l;
+ 	}
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3983,7 +3983,7 @@
+ 	bool mouseOn = false;
+ 	bool keysOn = false;
+ 	int mkxpTextWrite = -1;
+-	auto gamePanel = [&](pid_t pid, int& status, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy)
++	auto gamePanel = [&](pid_t pid, int& status, bool& panelReaped, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy)
+ 	{
+ 		auto markMkxpQuit = [&]() {
+ 			if (gameSysId != "mkxp") return;
+@@ -4147,7 +4147,8 @@
+ 		for (;;)
+ 		{
+ 			pid_t w = waitpid(pid, &status, WNOHANG);
+-			if (w == pid || (w < 0 && errno != EINTR)) break;
++			if (w == pid) { panelReaped = true; break; }
++			if (w < 0 && errno != EINTR) break;
+ 			double t = nowMs();
+ 			if(volume) {
+ 				if(volume->check(t)) { want=true; bottomIdle.activity(t); }
+@@ -5126,9 +5127,15 @@
+ 			execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
+ 			_exit(127);
+ 		}
++        bool keepGameDisplay = false, panelReaped = false;
++        const bool isolateGameMenu = duoBoard && panel && gameScreen == 0 &&
++            !disp.easyPspDuoLeased() && run.find("run-retroarch") != std::string::npos &&
++            !nativeRpg && !nativePort && !nativeEasy && !nativeScumm && !nativeKyuhachi &&
++            access("/run/banana/duo-fmenu-return-trial", F_OK) == 0;
+ 		int status = 0;
+ 		if (pid > 0)
+ 		{
++            disp.trialIsolateOriginalMenu(isolateGameMenu);
+ 			{
+ 				// bananad: the game to pause before a sleep, and no idle dim or sleep while it runs. Written to a
+ 				// new file and renamed, and closed here: the stream used to stay open (unflushed) until the game
+@@ -5143,7 +5150,7 @@
+ 			}
+ 			if (panel || nativePort || nativeEasy)
+ 			{
+-				gamePanel(pid, status, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy);
++				gamePanel(pid, status, panelReaped, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy);
+ 			}
+ 			else if (ndsPage)
+ 			{
+@@ -5226,7 +5233,14 @@
+ 			companion.close();
+ 			gameComp.close();
+ 			input.close();
+-			disp.close();
++            if (isolateGameMenu && panelReaped && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
++                disp.originalFrameWasIsolated()) {
++                waitFlips(disp, -1);
++                keepGameDisplay = disp.reclaimAfterOriginalMenu();
++                logf("F menu return: %s", keepGameDisplay ? "lower panel kept scanning" :
++                     "old lease or flip not confirmed; using legacy reset");
++            }
++            if (!keepGameDisplay) disp.close();
+ 		}
+ 		const double away1 = awayNow();
+ 		long secs = playSeconds(start, nowMs(), away0, away1);
+@@ -5289,9 +5303,11 @@
+ 		}
+ 		recordEvent("game", "ended after %ld s (status %d)", secs, status);
+ 		int openTries = 0;
+-		for (; !disp.open(o.top, err) && openTries < 100; openTries++) usleep(50000);
+-		if (disp.isOpen()) disp.blank();	// the game's last frame on either panel gone before the menu draws (issue: GBA's bottom UI lingering)
+-		else { logf("panels: %s: trying again", err.c_str()); dispRetryAt = nowMs() + 500; }
++        if (!keepGameDisplay) {
++            for (; !disp.open(o.top, err) && openTries < 100; openTries++) usleep(50000);
++            if (disp.isOpen()) disp.blank();
++            else { logf("panels: %s: trying again", err.c_str()); dispRetryAt = nowMs() + 500; }
++        }
+ 		const double opened = nowMs();
+ 		// the display controller's interrupt storm (from the game's panel, or the lease given back): counted over the
+ 		// iris instead of a 200 ms wait before it (every game's way back waited for it); the full check only if it storms
+@@ -5314,7 +5330,30 @@
+ 		}
+ 		ui->dataChanged();
+ 		if (!pspTool) backFromGame(lib, *ui, game);
+-		if (disp.isOpen()) irisFromGame(disp, be, *ui);
++        if (keepGameDisplay) {
++            const int previousFailures = disp.failedSets;
++            ui->update(nowMs());
++            ui->finishWork();
++            ui->render();
++            be.invalidate();
++            showFrame(disp, be, -1);
++            if (disp.frameSubmitted() && !disp.flipPending() && disp.failedSets == previousFailures)
++                disp.discardOriginalMenuBuffers();
++            else {
++                logf("F menu return: Home not confirmed; reopening KMS");
++                input.close();
++                disp.close();
++                if (disp.open(o.top, err)) {
++                    disp.blank();
++                    applyColors("after F menu recovery");
++                    input.open(o.touch, disp.width(), disp.height(), disp.width(0));
++                    irisFromGame(disp, be, *ui);
++                } else {
++                    logf("panels: %s: trying again", err.c_str());
++                    dispRetryAt = nowMs() + 500;
++                }
++            }
++        } else if (disp.isOpen()) irisFromGame(disp, be, *ui);
+ 		if (!forceStorm && stormIrqs >= 0 && disp.isOpen())
+ 		{
+ 			long long c = Display::vopIrqCount();

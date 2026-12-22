@@ -29,6 +29,15 @@ ports, launcher files and saves are not removed or overwritten by an update.
 See [PORTMASTER.md](PORTMASTER.md). The snapshot and reports below describe
 earlier upstream builds; no target-device or OTA result is implied for this change.
 
+## Duo Lite F-menu return (source trial only)
+
+The display trial separates the OS F-menu's upper scanout buffers from the
+framebuffer IDs RetroArch can restore on exit. After a confirmed top-lease
+return it also keeps the lower panel scanning until the freshly rendered menu
+flips. This path is **off by default**. Host and AArch64 mock validation exists;
+it is not a published firmware, and panel behavior has not been measured on
+hardware. See [F-menu return trial](DUOLITE-FMENU-RETURN-TRIAL.md).
+
 ## Recent verified findings
 
 - Alpha61 fixes a proven video-buffer capacity/fragmentation failure. The 32 MiB
