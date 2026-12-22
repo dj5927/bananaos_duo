@@ -2,7 +2,7 @@ name: Duo Lite alpha.3 EasyRPG package-only qualification
 on:
   push:
     branches: ['review/duolite-alpha3-artifact-only']
-    paths: ['.github/workflows/easyrpg-package-qa.yml']
+    paths: ['.github/workflows/easyrpg-package-qa.yml', 'scripts/review-easyrpg/**']
 permissions:
   actions: read
   contents: read

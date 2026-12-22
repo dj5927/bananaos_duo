@@ -34,7 +34,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e CCACHE_MAXSIZE=2G \
     echo BR2_PACKAGE_DUO_EASYRPG_PLAYER=y >> "$o/.config"
     make -C "$o" olddefconfig
     grep -Fx "BR2_PACKAGE_DUO_EASYRPG_PLAYER=y" "$o/.config"
-    if grep -Ei "^BR2_PACKAGE_.*(MKXP|QT6|DUCKSTATION).*=[ym]$" "$o/.config"; then exit 81; fi
+    # Qt6 architecture/GL capability helpers may be true when no Qt package is selected.
+    if grep -E "^BR2_PACKAGE_(QT6[A-Z0-9]*|[A-Z0-9_]*(MKXP|DUCKSTATION)[A-Z0-9_]*)=[ym]$" "$o/.config"; then exit 81; fi
     # No all, target-finalize, filesystem image, package.py, publish or native-output reuse.
     make -C "$o" BR2_DL_DIR=/work/native-dl BR2_CCACHE_DIR=/work/native-ccache BR2_JLEVEL=4 \
         duo-easyrpg-player duo-easyrpg-player-all-legal-info
