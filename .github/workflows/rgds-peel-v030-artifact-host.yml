@@ -70,9 +70,10 @@ jobs:
           ota="$RUNNER_TEMP/peel-artifact/banana-$BOARD-0.8.0.39.update.tar"
           root="$RUNNER_TEMP/peel-readback.squashfs"
           tar -xOf "$ota" "banana-$BOARD-0.8.0.39.update/rootfs.squashfs" >"$root"
-          unsquashfs -cat "$root" "$launcher" | cmp - "deployment/$launcher"
+          unsquashfs -cat "$root" "${launcher#system/rootfs/}" | cmp - "deployment/$launcher"
           test "$(unsquashfs -cat "$root" etc/banana/version)" = '0.8.0.39'
           test "$(unsquashfs -cat "$root" etc/banana/board)" = "$BOARD"
+          stat --printf='%s bytes %n\n' "$ota" "$RUNNER_TEMP/peel-artifact/SHA256SUMS-512-$BOARD.txt"
           printf '### Board: %s\nRG deployment source: %s\n\n' "$BOARD" '64b4d461514acc71a15f5930030d4aff8ad9584e' >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/peel-artifact/SHA256SUMS-512-$BOARD.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Store RG DS / RG DS Plus trial candidate for review only
