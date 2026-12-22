@@ -1,0 +1,318 @@
+--- a/system/rootfs/usr/libexec/banana/wifi
++++ b/system/rootfs/usr/libexec/banana/wifi
+@@ -7,7 +7,7 @@
+ #   }
+ #   wifi up | down | restart     wpa_supplicant on wlan0 (also with no networks yet)
+ #   wifi scan                    the networks around (wpa_cli scan_results), starting wpa_supplicant if needed
+-#   wifi status                  the connection (wpa_cli status)
++#   wifi status [radio]          the connection (wpa_cli status); optional Duo kernel link fields
+ #   wifi test                    the first-time setup's check, a line per step as it ends: "link ok <address>" (or
+ #                                "link fail"), "internet ok|fail", "time ok|fail" (the clock set over the network)
+ # An address is asked for (udhcpc) only once wpa_supplicant is connected: wpa_cli runs this script as its action
+@@ -101,7 +101,34 @@
+     $W scan_results
+     ;;
+ status)
+-    [ -f /run/banana/wpa.pid ] && $W status
++    [ -f /run/banana/wpa.pid ] || exit 0
++    if [ "$2" != radio ] || [ "$(cat /etc/banana/board 2>/dev/null)" != duolite ]; then
++        $W status
++        exit $?
++    fi
++    # Bounded, read-only query on the Wi-Fi page; no new service or network traffic.
++    # A roam between reads must not assign the new AP's kernel signal to the old status.
++    st=$(LC_ALL=C timeout 1 $W status 2>/dev/null) || exit 1
++    printf '%s\n' "$st"
++    printf '%s\n' "$st" | grep -qx 'wpa_state=COMPLETED' || exit 0
++    ap=$(printf '%s\n' "$st" | sed -n 's/^bssid=//p')
++    [ "${#ap}" -eq 17 ] || exit 0
++    link=$(LC_ALL=C timeout 1 iw dev wlan0 link 2>/dev/null) || exit 0
++    printf '%s\n' "$link" | LC_ALL=C awk -v ap="$ap" '
++        NR == 1 { associated = NF == 5 && $1 == "Connected" && $2 == "to" &&
++            tolower($3) == tolower(ap) && $4 == "(on" && $5 == "wlan0)" }
++        # iw 6.17 includes a decimal zero offset; old versions used a bare integer.
++        $1 == "freq:" && NF == 2 {
++            nf++
++            if ($2 ~ /^[0-9]+([.]0)?$/) { freq = $2; sub(/[.]0$/, "", freq) }
++        }
++        $1 == "signal:" && NF == 3 && $2 ~ /^-[0-9]+$/ && $3 == "dBm" { dbm = $2; ns++ }
++        END {
++            if (associated && nf == 1 && (freq >= 2400 && freq <= 2500 || freq >= 5000 && freq < 5925)) {
++                printf "banana_link_mhz=%d\n", freq
++                if (ns == 1 && dbm >= -127 && dbm < 0) printf "banana_link_dbm=%d\n", dbm
++            }
++        }'
+     ;;
+ test)
+     # connected with an address (one just joined gets its address a few seconds after: up to 15 s for it)
+--- a/ui/assets/lang/ko.tsv
++++ b/ui/assets/lang/ko.tsv
+@@ -323,6 +323,10 @@
+ settings		Space	공백
+ settings		Del	지우기
+ settings		Wi-Fi networks	Wi-Fi 네트워크
++settings		Active link	현재 연결
++settings		Not measured	측정 안 됨
++settings		Scan cache	검색 결과
++settings		Cached results	이전 검색 결과
+ settings		Wi-Fi is off	Wi-Fi 꺼짐
+ settings		Joining {network}	{network}에 연결 중
+ settings		Wi-Fi is switched off. X switches it on and searches.	Wi-Fi가 꺼져 있습니다. X로 켜고 검색합니다.
+--- a/ui/src/settings.cpp
++++ b/ui/src/settings.cpp
+@@ -4675,6 +4675,8 @@
+ 		nsel = ntop = 0;
+ 		message.clear();
+ 		wifiEnabled = wifiOn();
++		cachedBands = {};
++		wstat.linkMhz = wstat.linkDbm = 0;
+ 		if (!wifiEnabled) { nets.clear(); return; }
+ 		startScan();
+ 		pollStatus();
+@@ -4690,7 +4692,8 @@
+ 
+ 	void Settings::pollStatus()
+ 	{
+-		if (!statusJob.running()) statusJob.start(wifiTool + " status", sync);
++		if (!statusJob.running()) statusJob.start(wifiTool +
++			(page == NETWORKS && board_() == "duolite" ? " status radio" : " status"), sync);
+ 		nextStatus = now + 1500;
+ 	}
+ 
+@@ -4848,6 +4851,12 @@
+ 			// network had that row now, and the next Y forgot, or A joined, another network than the one selected)
+ 			std::string selName = nsel >= 0 && nsel < (int)nets.size() ? nets[nsel].ssid : "";
+ 			nets = wifi::parseScan(out);
++			if (page == NETWORKS && wifiEnabled && board_() == "duolite")
++			{
++				cachedBands = wifi::scanBands(out);
++				// Refresh only with the existing list; no additional scan or timer.
++				if (joining.empty() && now >= nextStatus) pollStatus();
++			}
+ 			scanning = false;
+ 			scannedOnce = true;
+ 			markNetworks(&selName);
+@@ -4892,7 +4901,8 @@
+ 		{
+ 			statusKnown = true;
+ 			wifi::Status st = wifi::parseStatus(out);
+-			changed |= st.connected != wstat.connected || st.ssid != wstat.ssid || st.ip != wstat.ip;
++			changed |= st.connected != wstat.connected || st.ssid != wstat.ssid || st.ip != wstat.ip ||
++				st.linkMhz != wstat.linkMhz || st.linkDbm != wstat.linkDbm;
+ 			wstat = st;
+ 			if (!joining.empty() && st.connected && st.ssid == joining && !st.ip.empty())
+ 			{
+@@ -5266,7 +5276,34 @@
+ 		if (help.empty())
+ 			help = !wifiEnabled ? "Wi-Fi is switched off. X switches it on and searches."
+ 				: "A joins the network chosen, with its password typed on the keyboard (or by touch). X searches again, Y forgets a saved network. Passwords are kept in banana/wifi.conf on the card.";
+-		wrapped(help, 20, 50, 196, canvasWidth() - 100, 7, p.muted);
++		float helpTop = 196;
++		if (wifiEnabled && board_() == "duolite")
++		{
++			std::string radio;
++			if (wstat.connected && joining.empty())
++			{
++				radio = lang::tr("Active link") + ": ";
++				if (wstat.linkMhz)
++				{
++					radio += wstat.linkMhz < 3000 ? "2.4 GHz" : "5 GHz";
++					radio += " (" + std::to_string(wstat.linkMhz) + " MHz)";
++					if (wstat.linkDbm) radio += " / " + std::to_string(wstat.linkDbm) + " dBm";
++				}
++				else radio += lang::tr("Not measured");
++			}
++			AsNamed raw(*this);
++			const float width = topWidth() - 220;
++			if (!radio.empty())
++				text(fit(radio, true, 17, width), true, 17, 170, 162, p.ink);
++			if (cachedBands.known)
++			{
++				const std::string line = lang::tr(cachedBands.fallback ? "Cached results" : "Scan cache") + ": 2.4 GHz " + std::to_string(cachedBands.lower) +
++					" / 5 GHz " + std::to_string(cachedBands.upper);
++				text(fit(line, true, 17, width), true, 17, 170, radio.empty() ? 162 : 189, p.muted);
++			}
++			if (!radio.empty() || cachedBands.known) helpTop = 223;
++		}
++		wrapped(help, 20, 50, helpTop, canvasWidth() - 100, 7, p.muted);
+ 		be->endScreen();
+ 
+ 		beginScreen(1);
+@@ -5289,6 +5326,20 @@
+ 			right -= 10;
+ 			if (n.secured || n.unsupported) { right -= 12; lock(right, y + 19, c); right -= 12; }
+ 			std::string tag = n.current ? "Connected" : n.ssid == joining ? "Joining" : n.saved ? "Saved" : "";
++			// A separate badge preserves localized status text and never
++			// describes the actual connected band.
++			const std::string foundBands = wifi::bandLabel(n.bandsSeen);
++			if (!foundBands.empty())
++			{
++				AsNamed raw(*this);
++				const float bw = text(foundBands, true, 15, 0, 0, c, false, 0, true);
++				if (right - bw - 12.f > 250.f)
++				{
++					right -= bw;
++					text(foundBands, true, 15, right, y + 18, c);
++					right -= 12.f;
++				}
++			}
+ 			if (!tag.empty())
+ 			{
+ 				float tw = text(tag, true, 17, 0, 0, c, false, 0, true);
+--- a/ui/src/settings.h
++++ b/ui/src/settings.h
+@@ -703,6 +703,7 @@
+ 		void renderEq();
+ 		std::vector<wifi::Network> nets;
+ 		wifi::Status wstat;
++		wifi::ScanBands cachedBands;
+ 		bool scanning = false, scannedOnce = false, wifiEnabled = true;
+ 		int nsel = 0, ntop = 0;
+ 		std::string joining, message;	// the network being joined; the last thing to tell
+--- a/ui/src/wifi.cpp
++++ b/ui/src/wifi.cpp
+@@ -1,6 +1,8 @@
+ #include "wifi.h"
+ #include <algorithm>
+ #include <cctype>
++#include <charconv>
++#include <tuple>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <fstream>
+@@ -38,9 +40,30 @@
+ 			return r;
+ 		}
+ 
++		static unsigned freqBand(const std::string& value)
++		{
++			int mhz = 0;
++			const char* end = value.data() + value.size();
++			auto r = std::from_chars(value.data(), end, mhz);
++			if (r.ec != std::errc() || r.ptr != end) return 0;
++			return mhz >= 2400 && mhz <= 2500 ? 1u : mhz >= 5000 && mhz < 5925 ? 2u :
++			       mhz >= 5925 && mhz <= 7125 ? 4u : 0u;
++		}
++
++		std::string bandLabel(unsigned mask)
++		{
++			std::string out;
++			const char* names[] = { "2.4", "5", "6" };
++			for (unsigned i = 0; i < 3; ++i) if (mask & (1u << i))
++				out += (out.empty() ? "" : "/") + std::string(names[i]);
++			return out.empty() ? out : out + " GHz";
++		}
++
+ 		std::vector<Network> parseScan(const std::string& results)
+ 		{
+ 			std::map<std::string, Network> best;
++			std::map<std::tuple<std::string, bool, bool, bool>, unsigned> bands;
++			auto choice = [](const Network& n) { return std::make_tuple(n.ssid, n.secured, n.saeOnly, n.unsupported); };
+ 			std::istringstream in(results);
+ 			std::string ln;
+ 			while (std::getline(in, ln))
+@@ -66,6 +89,7 @@
+ 				if (fl.find("EAP") != std::string::npos || fl.find("WEP") != std::string::npos || fl.find("OWE") != std::string::npos)
+ 					n.unsupported = true;
+ 				else if (psk || sae) { n.secured = true; n.saeOnly = sae && !psk; }
++				bands[choice(n)] |= freqBand(f[1]);
+ 				// one row a name: the strongest access point's, but one with a password before one without (a network
+ 				// of the same name with none, nearer, isn't the one a saved password is for: its row said "Saved", and A
+ 				// put an open network in the saved one's place)
+@@ -73,9 +97,45 @@
+ 				if (it == best.end() || (n.secured != it->second.secured ? n.secured : it->second.dbm < n.dbm)) best[n.ssid] = n;
+ 			}
+ 			std::vector<Network> r;
+-			for (auto& kv : best) r.push_back(kv.second);
++			for (auto& kv : best)
++			{
++				kv.second.bandsSeen = bands[choice(kv.second)];
++				r.push_back(kv.second);
++			}
+ 			std::stable_sort(r.begin(), r.end(), [](const Network& x, const Network& y) { return x.dbm > y.dbm; });
+ 			return r;
++		}
++
++		static int radioNumber(const std::string& value)
++		{
++			int n = 0;
++			const char* end = value.data() + value.size();
++			const auto r = std::from_chars(value.data(), end, n);
++			return r.ec == std::errc() && r.ptr == end ? n : 0;
++		}
++
++		ScanBands scanBands(const std::string& results)
++		{
++			// The helper's control datagram is bounded to 64 KiB. No names or addresses retained.
++			if (results.size() > 65568) return {};
++			ScanBands count;
++			std::istringstream in(results);
++			std::string ln;
++			if (!std::getline(in, ln) || trim(ln) != "bssid / frequency / signal level / flags / ssid") return count;
++			count.known = true;
++			while (std::getline(in, ln))
++			{
++				if (ln == "banana_scan_cache_fallback=1") { count.fallback = true; continue; }
++				const size_t first = ln.find('\t');
++				if (first != 17) continue;
++				const size_t second = ln.find('\t', first + 1);
++				const size_t third = second == std::string::npos ? second : ln.find('\t', second + 1);
++				if (third == std::string::npos || ln.find('\t', third + 1) == std::string::npos) continue;
++				const unsigned band = freqBand(ln.substr(first + 1, second - first - 1));
++				if (band == 1u) ++count.lower;
++				else if (band == 2u) ++count.upper;
++			}
++			return count;
+ 		}
+ 
+ 		Status parseStatus(const std::string& status)
+@@ -91,8 +151,20 @@
+ 				if (k == "wpa_state") s.state = v;
+ 				else if (k == "ssid") s.ssid = unescape(v);
+ 				else if (k == "ip_address") s.ip = v;
++				else if (k == "banana_link_mhz")
++				{
++					const unsigned band = freqBand(v);
++					s.linkMhz = band == 1u || band == 2u ? radioNumber(v) : 0;
++				}
++				else if (k == "banana_link_dbm")
++				{
++					const int dbm = radioNumber(v);
++					s.linkDbm = dbm >= -127 && dbm < 0 ? dbm : 0;
++				}
+ 			}
+ 			s.connected = s.state == "COMPLETED";
++			if (!s.connected) s.linkMhz = 0;
++			if (!s.linkMhz) s.linkDbm = 0;
+ 			return s;
+ 		}
+ 
+--- a/ui/src/wifi.h
++++ b/ui/src/wifi.h
+@@ -21,15 +21,25 @@
+ 			bool unsupported = false;	// enterprise (802.1X) or WEP: wifi.conf by hand
+ 			bool saved = false;			// in wifi.conf already
+ 			bool current = false;		// the one connected now
++			unsigned bandsSeen = 0; // visible matching security profile, not the connected band
+ 			int bars() const { return dbm >= -55 ? 3 : dbm >= -67 ? 2 : dbm >= -78 ? 1 : 0; }
+ 		};
+ 
++		std::string bandLabel(unsigned mask);
+ 		// wpa_cli scan_results: one per name (the strongest), hidden ones left out, strongest first
+ 		std::vector<Network> parseScan(const std::string& results);
+ 		// wpa_cli's escaped SSIDs (\xNN, \\, \") back to bytes
+ 		std::string unescape(const std::string& s);
+ 
+-		struct Status { bool connected = false; std::string state, ssid, ip; };
++		// Raw supplicant cache rows (before filtering or collapsing identical SSIDs).
++		struct ScanBands { bool known = false, fallback = false; unsigned lower = 0, upper = 0; };
++		ScanBands scanBands(const std::string& results);
++		struct Status
++		{
++			bool connected = false;
++			std::string state, ssid, ip;
++			int linkMhz = 0, linkDbm = 0; // zero means not measured
++		};
+ 		Status parseStatus(const std::string& status);
+ 
+ 		// the networks in a wifi.conf

@@ -1,0 +1,22 @@
+# Duo Lite Wi-Fi scan identity + passive status (Alpha3 review)
+
+Base: locally prepared build of 92661b2429fa6980de3a7cf78a4713940a21efda; the scan helper also ships in Alpha.2. No firmware image, device activity, public release, radio defaults or credentials involved.
+
+Apply wifi-tied-scan-id.patch after the earlier 9999-duolite-wifi-scan-completion.patch in the prepared tree. Apply wifi-band-and-link-status.patch to the exact prepared baseline; it includes the earlier review-only same-SSID band labels, so do not apply the previous label-only diff again. The UI can function without the scan-ID patch, but only presents explicitly marked previous results when both are installed. No periodic task is added. Extra kernel status sampling runs on the existing async menu job during Network entry, join/status update, or the completed regular list refresh. Existing name/IP presentation stays local and unchanged; diagnostics add only numbers and labels and send/write no logs.
+
+The original helper used untagged SCAN: an unrelated post-reply autonomous completion could satisfy it and prematurely show prior cache; an early completion was dropped to avoid the same race. The [official wpa_supplicant 2.11 archive](https://w1.fi/releases/wpa_supplicant-2.11.tar.gz), SHA256 912ea06f74e30a8e36fbb68064d6cdff218d8d591db0fc5d75dee6c81ac7fc0a (matches Buildroot), supports SCAN use_id=1 via ctrl_iface.c and delivers CTRL-EVENT-SCAN-RESULTS id=N only for the corresponding owned manual request (events.c). Actual Alpha.2 shipped /usr/sbin/wpa_supplicant confirms v2.11 and both tokens. The patch keeps one bounded manual scan with exact ID matching before or after the command reply. Stale, legacy, busy, failed or timed-out results are not promoted as fresh; old cache is shown. If the helper cannot attach initially, the existing fallback path remains. No extra scan is attempted after sending the manual request, including a lost, malformed, rejected, or timed-out reply.
+
+The official [iw 6.17 archive](https://cdn.kernel.org/pub/software/network/iw/iw-6.17.tar.xz), SHA256 7d182e498289ab39b257da6780d562e415377107f50358ee5b55b8cfe40b1e33 (matches Buildroot), confirmed the normal 5180.0 output and driver signal format. An older bare integer is also accepted. The kernel result is not combined with stale supplicant identity in a roaming race. BSSID is used only locally for that check, is not added to UI/telemetry. Wi-Fi ordering, driver, frequencies, profiles/passwords, power settings, regulatory behavior unchanged.
+
+- test-wifi-event.py: 11 modeled protocol cases; sandbox blocks actual AF_UNIX sockets, so mocked, no radio.
+- test-scan-shell.py: 3 routing/marker cases with fake wpa operations.
+- test-radio-shell.py: 15 status cases, including actual 6.17 format, timeout, roam race, invalid/unsupported frequencies, absent RSSI.
+- test-status.cpp: UBSan native parser checks, including cache markers, same name across bands, unknown, oversized/malformed input.
+- Need real-device comparison at same spot, same channel/AP, different OSes. Keep identifiers private. A positive 5 GHz cached count with one named item is not RF absence. A 2.4 GHz current link with 5 GHz cached results is association, not discovery. Same 5 GHz channel with lower dBm/throughput still needs actual measured diagnosis. No claim of stronger RSSI.
+
+- test-old-new-scan.py: 4/4 before/after comparison models confirm the original false-success old cache and lost real early completion; each case sends exactly one manual request.
+- Full Cortex-A73 cross-linked AArch64 BananaUI, QEMU settings entry and eight inspected PNG outputs for four language/size/state fixtures in pixels/. Both synthetic settings.conf and wifi.conf unchanged by each run. No physical display/radio or actual AP observed.
+
+## Replaying source fixtures
+
+In a disposable directory, copy prepared Alpha3 sources into three directories: `scan-base`, `scan-next`, and `candidate`. Apply `wifi-tied-scan-id.patch` with `patch -p1 -d scan-next`, and `wifi-band-and-link-status.patch` with `patch -p1 -d candidate`. Run the four Python fixtures named above from that directory; the first is inside `scan-next/tools/duolite`, the others are in this review directory. Compile the C++ fixture with `g++ -std=c++17 -fsanitize=undefined -pthread -Icandidate/ui/src test-status.cpp candidate/ui/src/wifi.cpp -o test-status` and run `./test-status`. No physical-device or live-network access is needed.
