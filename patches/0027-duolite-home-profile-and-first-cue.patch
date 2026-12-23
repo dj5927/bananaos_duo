@@ -17,12 +17,12 @@
      bool Display::homeCanDraw() const
 --- a/ui/src/sound.cpp
 +++ b/ui/src/sound.cpp
-@@ -191,7 +191,7 @@
+@@ -191,1 +191,1 @@
 -		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(8000);
 +		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(60000);
 --- a/ui/src/main.cpp
 +++ b/ui/src/main.cpp
-@@ -3569,7 +3569,7 @@
+@@ -3569,3 +3569,3 @@
 -	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
 -	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
 +	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
@@ -30,7 +30,7 @@
  	bool drawnHomeDamage = false;
 --- a/ui/tests/home-independent-kms-test.cpp
 +++ b/ui/tests/home-independent-kms-test.cpp
-@@ -52,7 +52,7 @@
+@@ -52,5 +52,5 @@
      }
      assert(!d.verifiedDuoMenuProfile()); // ambiguous outputs stay paired
 -    d.p[0].connName="DSI-1"; d.p[1].connName="DP-1";
