@@ -1,5 +1,14 @@
 # Changes
 
+## 0.8.0-alpha.6
+
+- Select the in-game menu from the actual per-launch frontend, not a stored preference. BananaFront uses its native Banana menu with an idempotent open command; RetroArch uses the original Banana game menu and opens the advanced RetroArch menu only when explicitly requested.
+- Bound unavailable frontend and menu command waits, avoid redundant physical/touch toggles, and keep menu presentation responsive during lease transitions.
+- Queue the lower Home/Library panel first on the verified independent Duo profile, skip idle backoff for new damage, and use bounded tiled rotation copies without changing pixel geometry.
+- Keep Duo menu PCM warm on the actual route, normalize mono/stereo clips to the shared format, and keep ALSA setup/close off the cue mutex. Discard stale cues across game/microphone handoff.
+- Diagnose separate panel work and audio phases. Field testing is still needed for physical smoothness and audible latency.
+- Restore the previous Alpha.5 compiler/download cache before the broader cache fallback.
+
 ## 0.8.0-alpha.5
 
 - Enable partial scanout and independent panel updates by default on the verified Duo Lite two-panel profile, without requiring fixed connector names.

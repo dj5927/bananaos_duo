@@ -29,7 +29,7 @@ jobs:
           make host
           python3 ../tools/duolite/test-battery-art.py banana-ui assets/rnds
           python3 ../tools/duolite/test-038-ui.py ./banana-ui
-          make tests/plane-selection-test tests/scanout-test tests/splash-test
+          make tests/plane-selection-test tests/scanout-test tests/splash-test tests/home-independent-kms-test tests/duo-display-trace-test
           make ALSA=0 CXXFLAGS=-O0 tests/settings-layout-test
           make ALSA=0 CXXFLAGS=-O0 tests/home-layout-test
           tests/home-layout-test assets/rnds "$RUNNER_TEMP/home-layout"
@@ -37,6 +37,8 @@ jobs:
           tests/app-tiles-test "$RUNNER_TEMP/app-tiles"
           tests/plane-selection-test
           tests/scanout-test
+          tests/home-independent-kms-test
+          tests/duo-display-trace-test
           tests/splash-test
           tests/settings-layout-test assets/rnds "$RUNNER_TEMP/settings-layout"
       - name: Upload UI layout regression renders

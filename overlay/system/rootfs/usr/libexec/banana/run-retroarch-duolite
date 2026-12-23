@@ -4,6 +4,8 @@
 set -eu
 # Never inherit a previous game's input policy in menu or rescue launches.
 unset BANANA_DUOLITE_FACE_LAYOUT
+DUO_MENU_HOST=${BANANA_DUO_MENU_HOST:-0}
+unset BANANA_DUO_MENU_HOST
 MENU=0
 case "$1" in
     --menu) MENU=1; CORE=; ROM= ;;
@@ -31,6 +33,14 @@ if [ "$MENU" = 1 ]; then
 else
     PROFILE="/usr/share/banana/duolite/cores/${CORE##*/}.cfg"
     [ ! -f "$PROFILE" ] || cat "$PROFILE" >> "$CFG"
+    if [ "$DUO_MENU_HOST" = 1 ] && [ "$LEASED" = 1 ] &&
+        [ -n "${BANANA_RA_OUT:-}" ] && [ -p "$BANANA_RA_OUT" ]; then
+        export BANANA_DUO_MENU_HOST=1
+        printf 'BANANA_DUO_MENU_ROUTE RETROARCH\n' >&4
+        # The host owns the menu hotkey in leased games. Do not allow a
+        # persisted RetroArch binding or combination to open a second menu.
+        printf 'input_menu_toggle = "nul"\ninput_menu_toggle_btn = "nul"\ninput_menu_toggle_axis = "nul"\ninput_menu_toggle_mbtn = "nul"\ninput_menu_toggle_gamepad_combo = "0"\n' >> "$CFG"
+    fi
     . /usr/libexec/banana/retroarch-controls-duolite
     duolite_ra_controls "$CFG" /run/banana/ra-buttons "${BANANA_SYSTEM:-}" \
         /data/banana/settings.conf /etc/banana/settings.conf

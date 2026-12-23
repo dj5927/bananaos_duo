@@ -4,6 +4,19 @@ Last reviewed: **2026-11-24**. This file records a dated snapshot; check GitHub,
 the device and local manifests before assuming a build is installed or published.
 Stable project rules live in [AGENTS.md](../AGENTS.md), not in this snapshot.
 
+## Duo Lite Alpha6 regression recovery (2026-12-23)
+
+The exact Alpha.5 trial firmware was published and passed bidirectional
+file-backed A/B rollback and live trial-feed selection. A field report
+showed an unsupported BananaFront menu command, settings freezes or
+unexpected RetroArch menus, continued menu stutter, and slow ALSA setup.
+The Alpha.6 candidate retains the Duo board, boot geometry, kernel and
+device policy, and corrects the actual frontend menu protocol and bounded
+reply/lease behavior, independent presentation and rotation-copy path,
+and menu PCM lifecycle. See [DUO-MENU-PACING.md](DUO-MENU-PACING.md) and
+[ALPHA6-MENU-AUDIO.md](ALPHA6-MENU-AUDIO.md). Physical behavior must be
+verified separately from the host and packaged OTA tests.
+
 ## Duo Lite Alpha4 field feedback (2026-12-23)
 
 - Alpha4 prerelease [v0.8.0-alpha.4](https://github.com/dj5927/bananaos_duo/releases/tag/v0.8.0-alpha.4) was published with an OTA update archive and checksums. The user installed it and reported that the BananaOS menu still scrolls unevenly, the BananaFront selection still enters a RetroArch-looking settings/menu path, the Nintendo face layout behaves like Xbox in RetroArch, and the first menu cue remains delayed.

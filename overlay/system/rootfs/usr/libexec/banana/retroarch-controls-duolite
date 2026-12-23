@@ -26,7 +26,13 @@ duolite_ra_controls() {
     for controls_button in l2 r2 l3 r3; do
         case $(controls_setting "ra_btn_$controls_button.$controls_system") in
             ff) controls_command=FAST_FORWARD ;; save) controls_command=SAVE_STATE ;;
-            load) controls_command=LOAD_STATE ;; menu) controls_command=MENU_TOGGLE ;;
+            load) controls_command=LOAD_STATE ;;
+            menu)
+                if [ "${BANANA_DUO_MENU_HOST:-0}" = 1 ]; then
+                    controls_command=BANANA_DUO_MENU_OPEN
+                else
+                    controls_command=MENU_TOGGLE
+                fi ;;
             pause) controls_command=PAUSE_TOGGLE ;; screenshot) controls_command=SCREENSHOT ;;
             none|companion) controls_command=- ;; *) controls_command= ;;
         esac

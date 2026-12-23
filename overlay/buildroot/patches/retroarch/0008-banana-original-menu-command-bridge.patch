@@ -1,6 +1,6 @@
 --- a/command.c
 +++ b/command.c
-@@ -735,6 +735,129 @@
+@@ -735,6 +735,147 @@
  {
     command_event(CMD_EVENT_AUDIO_REINIT, NULL);
     return true;
@@ -21,7 +21,7 @@
 +{
 +#if defined(HAVE_STDIN_CMD)
 +   int op = 0, slot = 0;
-+   if (cmd->replier != stdin_command_reply || banana_menu_pending)
++   if (cmd->replier != stdin_command_reply)
 +      return false;
 +   if (!strcmp(arg, "INFO")) op = BM_CMD_INFO;
 +   else if (!strcmp(arg, "PAUSE")) op = BM_CMD_PAUSE;
@@ -36,9 +36,27 @@
 +      slot = atoi(arg + 5);
 +      if (slot < -1 || slot > 9) return false;
 +   }
-+   if (!op) return false;
++   if (!op || (banana_menu_pending &&
++          !(op == BM_CMD_RESUME && banana_menu_pending == BM_CMD_PAUSE)))
++      return false;
 +   banana_menu_slot = slot;
 +   banana_menu_pending = op;
++   return true;
++#else
++   return false;
++#endif
++}
++
++/* A configured L2/R2/L3/R3 "menu" uses the same host as F + X.
++ * Never answer the network command server or an unleased launcher. */
++bool command_banana_duo_menu_open(command_t *cmd, const char *arg)
++{
++#if defined(HAVE_STDIN_CMD)
++   const char *host = getenv("BANANA_DUO_MENU_HOST");
++   if (cmd->replier != stdin_command_reply || !host || strcmp(host, "1"))
++      return false;
++   fputs("BANANA_DUO_MENU_REQUEST\n", stdout);
++   fflush(stdout);
 +   return true;
 +#else
 +   return false;
@@ -132,20 +150,22 @@
  bool command_show_osd_msg(command_t *cmd, const char* arg)
 --- a/command.h
 +++ b/command.h
-@@ -439,6 +439,8 @@
+@@ -439,6 +439,9 @@
  bool command_write_memory(command_t *cmd, const char *arg);
  bool command_load_core(command_t *cmd, const char* arg);
  bool command_audio_reinit(command_t *cmd, const char* arg);
 +bool command_banana_menu(command_t *cmd, const char* arg);
++bool command_banana_duo_menu_open(command_t *cmd, const char* arg);
 +void command_banana_menu_iterate(void);
  
  static const struct cmd_action_map action_map[] = {
  #if defined(HAVE_CG) || defined(HAVE_GLSL) || defined(HAVE_SLANG) || defined(HAVE_HLSL)
-@@ -466,6 +468,7 @@
+@@ -466,6 +468,8 @@
  
     { "LOAD_CORE", command_load_core, "<core path>"},
     { "AUDIO_REINIT", command_audio_reinit, "No argument"},
 +   { "BANANA_MENU", command_banana_menu, "Original OS menu request"},
++   { "BANANA_DUO_MENU_OPEN", command_banana_duo_menu_open, "Duo Lite OS menu hotkey"},
  };
  
  static const struct cmd_map map[] = {

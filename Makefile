@@ -28,6 +28,9 @@ test: prepare
 	python3 build/source/tools/duolite/test-systems-registry.py
 	python3 -B build/source/tools/duolite/test-runtime-launchers.py
 	python3 -B build/source/tools/duolite/test-bananafront-opt-in.py
+	sh tests/test-duolite-menu-audio-worker.sh build/source
+	python3 -B tests/test-duo-game-menu.py
+	python3 -B tests/test-duo-game-menu-host.py
 	python3 -B build/source/system/tests/port-gpu-duolite-test.py
 	python3 -B build/source/system/tests/duolite-nanods-routing-test.py
 	bash build/source/ui/tests/update-apply.sh
