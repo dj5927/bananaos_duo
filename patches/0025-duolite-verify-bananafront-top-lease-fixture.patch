@@ -46,7 +46,7 @@
          assert (witness.read_text().splitlines() if witness.exists() else [])==['1']*calls
          assert before==[p.read_bytes() for p in (cfg,card)]
          count+=1
-@@ -57,10 +67,17 @@
+@@ -57,10 +67,18 @@
      check('bananafront_duo_test',core='mupen64plus_next',system='n64')
      check('bananafront_duo_test',core='parallel_n64',system='n64')
      check('bananafront_duo_test',core='dosbox_pure',system='dos')
@@ -64,9 +64,11 @@
 +    # With real parent-provided top scope, old RG DS monitor numbering no longer decides Duo output.
 +    check('bananafront_duo_test',output=f'BF:{rom}',calls=1)
      put('data/retroarch/retroarch.cfg','cheevos_hardcore_mode_enable = "true"\n')
-     check('bananafront_duo_test')
+-    check('bananafront_duo_test')
++    check('bananafront_duo_test',output=f'BF:{rom}',calls=1)
++    check('auto')
      put('data/retroarch/retroarch.cfg','')
-@@ -68,4 +85,5 @@
+@@ -68,4 +86,5 @@
      check('auto',output=f'BF:{rom}',calls=1)
      card.write_text('gba.ra_frontend = retroarch\n')
      check('bananafront_duo_test')
