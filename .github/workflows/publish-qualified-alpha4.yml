@@ -1,0 +1,55 @@
+name: Publish verified Duo Lite alpha.4 test OTA
+on:
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: publish-duolite-alpha4
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'dj5927/bananaos_duo' && github.ref == 'refs/heads/review/duolite-alpha4-launcher-audio'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download the exact Alpha4 firmware artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: duolite-firmware
+          path: ota
+          repository: dj5927/bananaos_duo
+          run-id: 51202010445
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the sealed Alpha4 OTA and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ota
+          target=banana-duolite-0.8.0-alpha.4.update.tar
+          test -s "$target"
+          test -s release-manifest.json
+          grep -q '0.8.0-alpha.4' release-manifest.json
+          sha256sum --strict -c SHA256SUMS-duolite.txt
+      - name: Publish the OTA as a prerelease through GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v0.8.0-alpha.4
+          TARGET: 7b7c431875beda6a2b73067e71fdc7d9daced15e
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace its assets." >&2
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to move or reuse it." >&2
+            exit 1
+          fi
+          gh release create "$TAG" ota/* \
+            --target "$TARGET" \
+            --title "BananaOS Duo Lite $TAG 테스트 OTA" \
+            --notes "Alpha.4 test OTA for Retroid Pocket Duo Lite. It restores the executable Duo RetroArch launcher, routes saved BananaFront selections through Duo eligibility checks, primes menu audio before the first cue, and includes the Alpha.4 firmware manifest and verified checksums. This is a prerelease; physical device behavior remains to be checked." \
+            --prerelease
