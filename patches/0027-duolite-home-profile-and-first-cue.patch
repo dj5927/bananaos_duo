@@ -1,0 +1,22 @@
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3576,3 +3576,3 @@
+ #else
+-	constexpr bool duoHomePartialCopy = false;
++	constexpr bool duoHomePartialCopy = true;
+ #endif
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -693,7 +693,7 @@
+     }
+     bool Display::verifiedDuoMenuProfile() const
+     {
+-        return homeAvailable() && p[0].connName == "DSI-1" && p[1].connName == "DP-1" && p[1].rotation == 0;
++        return homeAvailable() && p[1].rotation == 0;
+     }
+     bool Display::homeCanDraw() const
+--- a/ui/src/sound.cpp
++++ b/ui/src/sound.cpp
+@@ -191,7 +191,7 @@
+-		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(8000);
++		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(60000);
