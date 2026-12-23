@@ -1,0 +1,616 @@
+--- a/ui/Makefile
++++ b/ui/Makefile
+@@ -148,6 +148,12 @@
+ 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+ 
+ tests/scanout-test: tests/scanout-test.cpp src/scanout.h
++	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
++
++tests/home-independent-kms-test: tests/home-independent-kms-test.cpp src/kms.cpp src/colors.cpp $(wildcard src/*.h)
++	$(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc $(shell $(PKG_CONFIG) --cflags libdrm) $(LDFLAGS) -o $@ $(filter %.cpp,$^) $(shell $(PKG_CONFIG) --libs libdrm)
++
++tests/duo-display-trace-test: tests/duo-display-trace-test.cpp src/duo-display-trace.h
+ 	$(CXX) $(CXXFLAGS) -Isrc -o $@ $<
+ 
+ tests/splash-test: tests/splash-test.cpp src/splash.cpp src/splash.h src/scanout.h rnds/RndsRaster.cpp rnds/RndsUI.cpp
+@@ -278,7 +284,7 @@
+ 	rm -f tests/pbp-test
+ 	rm -f tests/colors-test
+ 	rm -rf stock-menu-obj
+-	rm -f tests/scanout-test tests/splash-test tests/plane-selection-test
++	rm -f tests/scanout-test tests/splash-test tests/plane-selection-test tests/home-independent-kms-test tests/duo-display-trace-test
+ 
+ .PHONY: host install clean
+ 
+--- a/ui/src/duo-display-trace.h
++++ b/ui/src/duo-display-trace.h
+@@ -1,14 +1,21 @@
+ #pragma once
+ 
++#include <algorithm>
+ #include <array>
+ #include <cstdint>
+ 
+ namespace banana
+ {
+ 	struct DuoDisplayTrace {
+-		enum class View : unsigned { off, pairedHome, pairedLibrary, independentHome, independentLibrary };
++		enum class View : unsigned { off, pairedHome, pairedLibrary, independentHome, independentLibrary, settings, count };
++		static constexpr unsigned ReportsPerViewLane = 4;
++		static constexpr unsigned WindowFlips = 30;
++		struct Work {
++			unsigned composeUs = 0, copyUs = 0, submitUs = 0, sourceDamagePixels = 0;
++		};
+ 		struct Sample {
+-			unsigned gaps = 0, longGap = 0, maxUs = 0;
++			unsigned flips = 0, gaps = 0, longGap = 0, maxUs = 0, idleIntervals = 0, maxSequenceDelta = 0;
++			Work maxWork{};
+ 			std::array<unsigned, 100> bins{};
+ 			unsigned percentile(unsigned percent) const {
+ 				if (!gaps) return 0;
+@@ -22,40 +29,63 @@
+ 		struct Lane {
+ 			View pending = View::off, last = View::off;
+ 			uint64_t stamp = 0;
++			unsigned sequence = 0;
++			Work pendingWork{};
+ 			Sample sample{};
+ 		};
+ 		bool enabled = false;
+ 		View scope = View::off;
++		unsigned composeUs = 0;
+ 		std::array<Lane, 2> lanes{};
++		std::array<std::array<unsigned, 2>, static_cast<unsigned>(View::count)> reportsByViewLane{};
+ 		unsigned reports = 0;
+ 
+-		void reset() { scope = View::off; lanes = {}; }
+-		void submit(unsigned lane) {
+-			if (enabled && lane < lanes.size()) lanes[lane].pending = scope;
++		void reset() { scope = View::off; composeUs = 0; lanes = {}; }
++		bool measuring() const { return enabled && scope != View::off; }
++		void submit(unsigned lane, unsigned copyUs=0, unsigned submitUs=0, unsigned damagePixels=0) {
++			if (!enabled || lane >= lanes.size()) return;
++			auto& s = lanes[lane];
++			s.pending = scope;
++			s.pendingWork = {composeUs, copyUs, submitUs, damagePixels};
+ 		}
+ 		template<class Report>
+-		void complete(unsigned lane, uint64_t stampUs, Report&& report) {
++		void complete(unsigned lane, uint64_t stampUs, unsigned sequence, Report&& report) {
+ 			if (!enabled || lane >= lanes.size()) return;
+ 			auto& s = lanes[lane];
+ 			const auto view = s.pending;
+ 			s.pending = View::off;
+-			if (view == View::off) { s.stamp = 0; s.last = View::off; s.sample = {}; return; }
+-			const auto gap = stampUs > s.stamp ? stampUs - s.stamp : 0;
+-			// Never turn idle, a modeset/view switch, or timestamp discontinuity into a dropped frame.
+-			if (!s.stamp || view != s.last || !gap || gap >= 100000) s.sample = {};
+-			else {
+-				s.sample.gaps++;
+-				s.sample.longGap += gap >= 25000;
+-				const auto us = static_cast<unsigned>(gap);
+-				if (us > s.sample.maxUs) s.sample.maxUs = us;
+-				s.sample.bins[(us - 1) / 1000]++;
+-				if (s.sample.gaps == 120) {
+-					// An intentionally bounded diagnostic, not unbounded per-vblank I/O.
+-					if (reports < 24) { ++reports; report(view, lane, s.sample); }
+-					s.sample = {};
++			if (view == View::off || view == View::count || !stampUs) { s = {}; return; }
++			// Large idle gaps aren't dropped frames, but retain the observed
++			// flips so an occasionally redrawn bottom panel still gets a report.
++			const bool same = s.stamp && view == s.last && stampUs > s.stamp;
++			if (!same) s.sample = {};
++			auto& sample = s.sample;
++			sample.flips++;
++			auto& max = sample.maxWork;
++			max.composeUs = std::max(max.composeUs, s.pendingWork.composeUs);
++			max.copyUs = std::max(max.copyUs, s.pendingWork.copyUs);
++			max.submitUs = std::max(max.submitUs, s.pendingWork.submitUs);
++			max.sourceDamagePixels = std::max(max.sourceDamagePixels, s.pendingWork.sourceDamagePixels);
++			if (same) {
++				const auto gap = stampUs - s.stamp;
++				if (gap >= 100000) sample.idleIntervals++;
++				else {
++					sample.gaps++;
++					sample.longGap += gap >= 25000;
++					const auto us = static_cast<unsigned>(gap);
++					sample.maxUs = std::max(sample.maxUs, us);
++					sample.bins[(us - 1) / 1000]++;
++					const unsigned seq = sequence - s.sequence; // permits natural 32-bit wrap
++					if (seq <= 20) sample.maxSequenceDelta = std::max(sample.maxSequenceDelta, seq);
+ 				}
+ 			}
++			if (sample.flips == WindowFlips) {
++				auto& budget = reportsByViewLane[static_cast<unsigned>(view)][lane];
++				if (budget < ReportsPerViewLane) { ++budget; ++reports; report(view, lane, sample); }
++				sample = {};
++			}
+ 			s.stamp = stampUs;
++			s.sequence = sequence;
+ 			s.last = view;
+ 		}
+ 	};
+--- a/ui/src/home_flip_scheduler.h
++++ b/ui/src/home_flip_scheduler.h
+@@ -33,11 +33,12 @@
+     // only after submit returns. Only legacy single-target PAGE_FLIP_EVENT,
+     // no ASYNC, ALLOW_MODESET, full master take or retry modeset from here.
+     template<class Paint, class Submit>
+-    Result present(Paint&& paint, Submit&& submit) {
++    Result present(Paint&& paint, Submit&& submit, unsigned first=0) {
+         if (mode_==Mode::draining) return Result::requiresDrain;
+         if (mode_==Mode::coupled && anyPending()) return Result::busy;
+         bool queued=false, busy=false;
+-        for (unsigned s=0;s!=2;++s) {
++        for (unsigned i=0;i!=2;++i) {
++            const unsigned s=(first+i)&1u;
+             auto& p=p_[s];
+             if (!p.dirty) continue;
+             if (p.ticket) { busy=true; continue; }
+--- a/ui/src/kms.cpp
++++ b/ui/src/kms.cpp
+@@ -735,6 +735,16 @@
+         homeActive=false;
+         return true;
+     }
++    using TraceClock = std::chrono::steady_clock;
++    static unsigned workUs(TraceClock::time_point from, TraceClock::time_point to)
++    {
++        return static_cast<unsigned>(std::chrono::duration_cast<std::chrono::microseconds>(to - from).count());
++    }
++    static unsigned damagePixels(const Damage& dmg)
++    {
++        return dmg.empty() ? 0u : static_cast<unsigned>(dmg.x1 - dmg.x0) * static_cast<unsigned>(dmg.y1 - dmg.y0);
++    }
++
+     bool Display::presentHome(const uint32_t* const screens[2], const Damage dmg[2], bool partial)
+     {
+         submitted=false;
+@@ -746,16 +756,26 @@
+         }
+         homeFlip.stage(0,dmg[0]); homeFlip.stage(1,dmg[1]);
+         using Flip = HomeFlipScheduler<Damage>;
++        const bool measure = duoTrace.measuring();
++        unsigned copyUs = 0;
++        TraceClock::time_point copyEnd;
+         const auto r=homeFlip.present([&](const Flip::Plan& q) {
++            const auto copyStart = measure ? TraceClock::now() : TraceClock::time_point{};
+             copyPanel(q.panel,p[q.panel],q.back,screens[q.panel],q.damage,partial);
++            if (measure) { copyEnd = TraceClock::now(); copyUs = workUs(copyStart, copyEnd); }
+         }, [&](const Flip::Plan& q) {
+             errno=0;
+             int rc=drmModePageFlip(fd,p[q.panel].crtc,p[q.panel].buf[q.back].fb,
+                                    DRM_MODE_PAGE_FLIP_EVENT,reinterpret_cast<void*>(static_cast<uintptr_t>(q.ticket)));
+-            if (!rc) { duoTrace.submit(q.panel); submitted=true; return 0; }
++            if (!rc) {
++                duoTrace.submit(q.panel, copyUs, measure ? workUs(copyEnd,TraceClock::now()) : 0,
++                    measure ? damagePixels(q.damage) : 0);
++                submitted=true;
++                return 0;
++            }
+             const int e=errnoOf(rc);
+             return e ? e : EIO;
+-        });
++        }, 1); // Queue the native/touch lower lane before the costly rotated top copy.
+         if (r==Flip::Result::requiresDrain) {
+             homeDisabled=true;
+             ++failedFlips;
+@@ -788,7 +808,10 @@
+             d.x0 = std::max(d.x0, 0); d.y0 = std::max(d.y0, 0);
+             d.x1 = std::min(d.x1, canvasW[s]); d.y1 = std::min(d.y1, H);
+             if (d.empty()) continue;
++            const bool measure = duoTrace.measuring();
++            const auto copyStart = measure ? TraceClock::now() : TraceClock::time_point{};
+             copyPanel(s,pn,back,screens[s],d,homeDamageTrial);
++            const auto copyEnd = measure ? TraceClock::now() : TraceClock::time_point{};
+             const Buf& bf=pn.buf[back];
+ 			pn.missed[pn.front].add(dmg[s]);	// the buffer going hidden misses this frame (and a repaint asked for: colours)
+             // Retained return requires the first fresh frame on each CRTC. Use separate non-recycled
+@@ -797,7 +820,8 @@
+             void* cookie = returning ? reinterpret_cast<void*>(token) : static_cast<void*>(&pending);
+ 			if (drmModePageFlip(fd, p[s].crtc, bf.fb, DRM_MODE_PAGE_FLIP_EVENT, cookie) == 0)
+ 			{
+-				duoTrace.submit(s);
++				duoTrace.submit(s, measure ? workUs(copyStart,copyEnd) : 0,
++					measure ? workUs(copyEnd,TraceClock::now()) : 0, measure ? damagePixels(d) : 0);
+ 				pending++;
+ 				pn.front = back;
+ 				any = true;
+@@ -836,17 +860,20 @@
+ 		return any;
+ 	}
+ 
+-    void Display::traceDuoDisplayComplete(unsigned lane, unsigned sec, unsigned usec)
++    void Display::traceDuoDisplayComplete(unsigned lane, unsigned sec, unsigned usec, unsigned sequence)
+     {
+         if (usec >= 1000000) return;
+-        duoTrace.complete(lane, uint64_t(sec) * 1000000 + usec,
++        duoTrace.complete(lane, uint64_t(sec) * 1000000 + usec, sequence,
+             [](DuoDisplayTrace::View view, unsigned lane, const DuoDisplayTrace::Sample& stats) {
+                 const char* kind = view == DuoDisplayTrace::View::independentHome ? "home-independent" :
+                     view == DuoDisplayTrace::View::independentLibrary ? "library-independent" :
+-                    view == DuoDisplayTrace::View::pairedLibrary ? "library-paired" : "home-paired";
+-                displayLog("duo-flip source=drm-event view=%s panel=%s n=%u p50_ms_at_most=%u p95_ms_at_most=%u max_us=%u intervals_ge25ms=%u",
++                    view == DuoDisplayTrace::View::pairedLibrary ? "library-paired" :
++                    view == DuoDisplayTrace::View::settings ? "settings-paired" : "home-paired";
++                displayLog("duo-flip source=drm-event view=%s panel=%s n=%u p50_ms_at_most=%u p95_ms_at_most=%u max_us=%u intervals_ge25ms=%u flips=%u idle_intervals=%u max_vblank_delta=%u compose_pair_max_us=%u panel_copy_max_us=%u panel_submit_max_us=%u source_damage_max_px=%u",
+                     kind, lane == 0 ? "top" : "bottom", stats.gaps, stats.percentile(50),
+-                    stats.percentile(95), stats.maxUs, stats.longGap);
++                    stats.percentile(95), stats.maxUs, stats.longGap, stats.flips, stats.idleIntervals,
++                    stats.maxSequenceDelta, stats.maxWork.composeUs, stats.maxWork.copyUs,
++                    stats.maxWork.submitUs, stats.maxWork.sourceDamagePixels);
+             });
+     }
+ 
+@@ -860,7 +887,7 @@
+         static thread_local Display* dispatch=nullptr;
+         Display* previous=dispatch;
+         dispatch=this;
+-        static const auto route=+[](int fd, unsigned, unsigned sec, unsigned usec, unsigned crtc, void* data) {
++        static const auto route=+[](int fd, unsigned sequence, unsigned sec, unsigned usec, unsigned crtc, void* data) {
+             Display* owner=dispatch;
+             if(!owner || owner->fd!=fd) return;
+             if (data==&owner->pending || data==&owner->lightWaiting) {
+@@ -868,7 +895,7 @@
+                 if (owner->duoTrace.enabled && data == &owner->pending) {
+                     if (crtc) {
+                         for (unsigned s = 0; s < 2; ++s) {
+-                            if (crtc == owner->p[s].crtc) owner->traceDuoDisplayComplete(s, sec, usec);
++                            if (crtc == owner->p[s].crtc) owner->traceDuoDisplayComplete(s, sec, usec, sequence);
+                         }
+                     } else {
+                         owner->duoTrace.reset();
+@@ -895,7 +922,7 @@
+             const unsigned lane=(cookie&3u)-1u;
+             if (owner->homeActive && lane<2 && (!crtc || crtc==owner->p[lane].crtc) &&
+                 owner->homeFlip.completed(lane,cookie) && owner->duoTrace.enabled)
+-                owner->traceDuoDisplayComplete(lane, sec, usec);
++                owner->traceDuoDisplayComplete(lane, sec, usec, sequence);
+         };
+         ev.page_flip_handler2=route;
+         ev.page_flip_handler=[](int fd, unsigned f, unsigned s, unsigned us, void* data) {
+--- a/ui/src/kms.h
++++ b/ui/src/kms.h
+@@ -57,7 +57,10 @@
+         bool presentHome(const uint32_t* const screens[2], const Damage dmg[2], bool partial);
+         bool leaveHome(bool wait);
+         void enableDuoDisplayTrace(bool enabled) { duoTrace.enabled = enabled; }
+-        void traceDuoDisplayView(DuoDisplayTrace::View view) { duoTrace.scope = view; }
++        void traceDuoDisplayView(DuoDisplayTrace::View view, unsigned composeUs=0) {
++            duoTrace.scope = view;
++            duoTrace.composeUs = composeUs;
++        }
+         void handleEvents();	// the flip events from pollFd()
+ 		// after a resume or a lost master: show the current buffers again
+ 		void restore();
+@@ -105,7 +108,7 @@
+         bool homeActive = false, homeDisabled = false;
+         DuoDisplayTrace duoTrace;
+         bool reportedMissingTraceCrtc = false;
+-        void traceDuoDisplayComplete(unsigned lane, unsigned sec, unsigned usec);
++        void traceDuoDisplayComplete(unsigned lane, unsigned sec, unsigned usec, unsigned sequence);
+         HomeFlipScheduler<Damage> homeFlip{false};
+         bool submitted = false;
+ 		struct Buf { uint32_t handle = 0, fb = 0, pitch = 0; uint64_t size = 0; uint8_t* map = nullptr; };
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3592,7 +3592,9 @@
+     const int duoIndependentOverride = homeFlipEnv && !strcmp(homeFlipEnv,"0") ? 0 :
+         homeFlipEnv && !strcmp(homeFlipEnv,"1") ? 1 : -1;
+     bool wasIndependentView = false, drawnHomeDamage = false;
++    unsigned drawnComposeUs = 0;
+ 	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
++	const bool duoWakeOnDirty = banana::detectBoard() == "duolite";
+ 	int lastMinute = -1;
+ 	pkmn::Companion companion;	// the game panel's Pokémon companion (pokemon.h), for the game running
+ 	std::string gameRomPath;	// the running game's file (the game panel's save states)
+@@ -5789,8 +5791,9 @@
+                 settings["duo_independent_scanout"] != "off";
+             independentView=duoHomePartialCopy && independentWanted && bootMenuConfirmed && !shuttingDown &&
+                 !settingsOpen && (v==rnds::UI::HOME || v==rnds::UI::LIBRARY) && disp.verifiedDuoMenuProfile();
+-            if (duoLatencyTrace && bootMenuConfirmed && !shuttingDown && !settingsOpen) {
+-                if (v == rnds::UI::HOME) traceView = independentView ?
++            if (duoLatencyTrace && bootMenuConfirmed && !shuttingDown) {
++                if (settingsOpen) traceView = DuoDisplayTrace::View::settings;
++                else if (v == rnds::UI::HOME) traceView = independentView ?
+                     DuoDisplayTrace::View::independentHome : DuoDisplayTrace::View::pairedHome;
+                 else if (v == rnds::UI::LIBRARY) traceView = independentView ?
+                     DuoDisplayTrace::View::independentLibrary : DuoDisplayTrace::View::pairedLibrary;
+@@ -5802,7 +5805,10 @@
+         const bool legacyReady=independentView || disp.leaveHome(false);
+         if (wasIndependentView && !independentView && legacyReady) { drawn=false; dirty=true; want=true; }
+         wasIndependentView=independentView || (wasIndependentView && !legacyReady);
+-        if (want && disp.isOpen() && !drawn && nowMs() >= quietUntil &&
++        // A 60 Hz idle backoff applies only to speculative animation
++        // redraws, never to a new input/state change with a free scanout lane.
++        if (want && disp.isOpen() && !drawn &&
++            (nowMs() >= quietUntil || (duoWakeOnDirty && dirty)) &&
+             (independentView ? disp.homeCanDraw() : legacyReady))
+         {
+             double t0=nowMs();
+@@ -5814,7 +5820,9 @@
+                     (view==rnds::UI::HOME || view==rnds::UI::LIBRARY);
+                 if (settingsOpen) settingsView.render(); else ui->render();
+             }
+-            fstat.draw(t0,nowMs()-t0);
++            const double drawMs = nowMs() - t0;
++            fstat.draw(t0,drawMs);
++            drawnComposeUs = static_cast<unsigned>(drawMs * 1000.0);
+             drawn=true;
+             dirty=false;
+         }
+@@ -5826,7 +5834,7 @@
+             Damage dmg[2];
+             if(drawn) { dmg[0]=be.takeDamage(0); dmg[1]=be.takeDamage(1); }
+             double t0=nowMs();
+-            disp.traceDuoDisplayView(traceView);
++            disp.traceDuoDisplayView(traceView, drawn ? drawnComposeUs : 0);
+             bool flipped=independentView ? disp.presentHome(scr,dmg,drawnHomeDamage)
+                                         : disp.present(scr,dmg,drawnHomeDamage);
+             disp.traceDuoDisplayView(DuoDisplayTrace::View::off);
+--- a/ui/src/scanout.h
++++ b/ui/src/scanout.h
+@@ -2,6 +2,7 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstddef>
++#include <cstring>
+ #include <cstdlib>
+ #include <vector>
+ 
+@@ -67,6 +68,41 @@
+ 				sideways ? changed->x0 : changed->y0, sideways ? changed->x1 : changed->y1, y0, y1);
+ 			if (x0 >= x1 || y0 >= y1) return 0;
+ 		}
++		if (sideways && x1 - x0 >= 64 && y1 - y0 >= 32)
++		{
++			// Individual stores to a write-combined scanout buffer are expensive,
++			// and walking a whole source column evicts useful neighboring pixels.
++			// Transform a bounded cache tile, then copy contiguous physical spans.
++			constexpr int tileW = 64, tileH = 32;
++			uint32_t tile[tileH][tileW];
++			for (int by = y0; by < y1; by += tileH)
++			for (int bx = x0; bx < x1; bx += tileW)
++			{
++				const int nx = std::min(tileW, x1 - bx), ny = std::min(tileH, y1 - by);
++				if (columns[bx] >= 0 && columns[bx + nx - 1] >= 0 &&
++					rows[by] >= 0 && rows[by + ny - 1] >= 0)
++				{
++					for (int x = 0; x < nx; x++)
++					{
++						const auto* col = src + columns[bx + x];
++						for (int y = 0; y < ny; y++) tile[y][x] = col[rows[by + y]];
++					}
++				}
++				else
++					for (int x = 0; x < nx; x++)
++					{
++						const int col = columns[bx + x];
++						for (int y = 0; y < ny; y++)
++						{
++							const int row = rows[by + y];
++							tile[y][x] = row >= 0 && col >= 0 ? src[(size_t)col + row] : 0;
++						}
++					}
++				for (int y = 0; y < ny; y++)
++					std::memcpy(dst + (size_t)(by + y) * pitch + (size_t)bx * 4, tile[y], (size_t)nx * 4);
++			}
++			return (size_t)(x1 - x0) * (y1 - y0);
++		}
+ 		for (int y = y0; y < y1; y++)
+ 		{
+ 			auto row = reinterpret_cast<uint32_t*>(dst + (size_t)y * pitch);
+--- a/ui/tests/duo-display-trace-test.cpp
++++ b/ui/tests/duo-display-trace-test.cpp
+@@ -6,51 +6,51 @@
+ int main()
+ {
+     DuoDisplayTrace t;
+-    std::array<unsigned, 2> reports{};
++    std::array<std::array<unsigned,2>,static_cast<unsigned>(View::count)> reports{};
+     auto report = [&](View v, unsigned lane, const DuoDisplayTrace::Sample& s) {
+         assert(lane < 2);
+-        assert(s.gaps == 120);
+-        if (v == View::independentHome || v == View::independentLibrary) {
+-            assert(s.percentile(50) == (lane == 0 ? 17u : 34u));
+-            assert(s.percentile(95) == (lane == 0 ? 17u : 34u));
+-            assert(s.longGap == (lane == 0 ? 0u : 120u));
+-            assert(s.maxUs == (lane == 0 ? 16667u : 33334u));
++        assert(s.flips == DuoDisplayTrace::WindowFlips);
++        assert(s.maxWork.composeUs==3200 && s.maxWork.copyUs==(lane?1200u:4300u));
++        assert(s.maxWork.submitUs==800 && s.maxWork.sourceDamagePixels==(lane?5120u:6500u));
++        if (v == View::independentHome && lane == 1) {
++            assert(s.gaps==0 && !s.percentile(95) && !s.maxUs);
++            assert(s.idleIntervals>=DuoDisplayTrace::WindowFlips-1);
+         } else {
+-            assert(v == View::pairedLibrary);
+-            assert(s.percentile(50) == 34 && s.percentile(95) == 34);
++            const unsigned gap=v == View::settings ? 33334 : 16667;
++            assert(s.percentile(50)==(gap+999)/1000 && s.percentile(95)==(gap+999)/1000);
++            assert(s.maxUs==gap);
++            assert(s.maxSequenceDelta==(v == View::settings ? 2u : 1u));
+         }
+-        ++reports[lane];
++        ++reports[static_cast<unsigned>(v)][lane];
+     };
+-    auto run = [&](View v, unsigned n, uint64_t start, unsigned top=16667, unsigned lower=33334) {
+-        t.scope = v;
+-        for (unsigned i = 0; i < n; ++i) {
+-            t.submit(0); t.submit(1);
+-            t.complete(0, start + i * top, report);
+-            t.complete(1, start + i * lower, report);
++    auto run = [&](View v, unsigned lane, unsigned n, uint64_t start, unsigned gap, unsigned seqStep) {
++        t.scope=v; t.composeUs=3200;
++        for (unsigned i=0;i<n;++i){
++            t.submit(lane,lane?1200:4300,800,lane?5120:6500);
++            t.complete(lane,start+i*gap,UINT32_MAX-2u+i*seqStep,report);
+         }
+     };
+-    run(View::independentHome, 121, 1000000);
+-    assert(t.reports == 0);
+-    t.enabled = true;
+-    run(View::independentHome, 60, 1000000);
+-    t.complete(0, 2000000, report); // no queued event is never a sample
+-    t.complete(9, 2000000, report);
+-    assert(t.reports == 0 && !t.lanes[0].stamp);
+-    run(View::independentHome, 121, 9000000); // idle gap resets residual samples
+-    assert(reports[0] == 1 && reports[1] == 1);
+-    t.submit(0);
+-    t.scope = View::pairedLibrary;
+-    t.complete(0, 11016667, report); // still an independent event, its acceptance owns the scope
+-    assert(t.lanes[0].last == View::independentHome);
+-    run(View::pairedLibrary, 61, 19000000, 33334, 33334);
+-    run(View::pairedLibrary, 61, 9000000, 33334, 33334); // backwards clock resets period
+-    assert(t.reports == 2);
++    run(View::independentHome,0,60,1000000,16667,1);
++    assert(t.reports==0);
++    t.enabled=true;
++    run(View::independentHome,0,900,2000000,16667,1);
++    assert(t.reports==4); // top has spent its own Home budget only
++    t.complete(0,17000000,500,report); // missing submission not sampled
++    t.complete(9,17000000,500,report);
++    assert(!t.lanes[0].stamp);
++    run(View::independentHome,1,120,30000000,130000,8);
++    assert(t.reports==8); // sparse bottom and top both get distinct bounded evidence
++    run(View::independentLibrary,0,65,60000000,16667,1);
++    run(View::settings,1,30,70000000,33334,2);
++    assert(t.reports==11);
++    t.submit(1); t.scope=View::pairedLibrary;
++    t.complete(1,71100000,17,report);
++    assert(t.lanes[1].last==View::settings); // scope belongs to accepted submission
++    run(View::settings,1,12,1000000,33334,2);
++    assert(t.lanes[1].sample.flips==12 && t.reports==11); // backward clock starts new sample
+     t.reset();
+-    assert(t.reports == 2 && t.enabled && !t.lanes[0].stamp && t.scope == View::off);
+-    run(View::independentLibrary, 121, 15000000);
+-    assert(t.reports==4 && t.lanes[0].last==View::independentLibrary);
+-    for (unsigned i = 0; i < 20; ++i)
+-        run(View::pairedLibrary, 121, 30000000 + i*5000000u, 33334, 33334);
+-    assert(t.reports == 24);
+-    std::puts("PASS trace isolates lanes/views, drops idle/backwards/duplicates, optional and bounded");
++    assert(t.reports==11 && t.enabled && !t.lanes[0].stamp && t.scope==View::off);
++    run(View::independentHome,1,90,90000000,130000,8);
++    assert(t.reports==11); // reset cannot renew per-lane quotas
++    std::puts("PASS sparse lower lane, top cannot consume lower budget, view separation, timing and sequence, idle and clock guards");
+ }
+--- a/ui/tests/home-independent-kms-test.cpp
++++ b/ui/tests/home-independent-kms-test.cpp
+@@ -42,25 +42,28 @@
+     d.fd=pipefd[0];d.masterAtOpen=true;
+     d.W=2;d.H=2;
+     for(unsigned s=0;s<2;++s) {
+-        d.canvasW[s]=2; d.p[s].crtc=11+s; d.p[s].conn=21+s;
+-        d.p[s].width=2;d.p[s].height=2;d.p[s].rotation=s?0:270;
++        d.canvasW[s]=s?2:4; d.p[s].crtc=11+s; d.p[s].conn=21+s;
++        d.p[s].width=2;d.p[s].height=s?2:4;d.p[s].rotation=s?0:270;
+         for(unsigned b=0;b<2;++b) {
+-            auto& x=d.p[s].buf[b];x.fb=30+s*2+b;x.pitch=8;x.size=16;
++            auto& x=d.p[s].buf[b];x.fb=30+s*2+b;x.pitch=8;x.size=8*d.p[s].height;
+             x.map=(uint8_t*)mmap(nullptr,x.size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+             assert(x.map!=MAP_FAILED);
+         }
+     }
+-    assert(!d.verifiedDuoMenuProfile()); // ambiguous outputs stay paired
++    d.p[0].conn=0;
++    assert(!d.verifiedDuoMenuProfile()); // incomplete output identity stays paired
+     d.p[0].conn=1; d.p[1].conn=2;
+     assert(d.verifiedDuoMenuProfile());
+     d.p[1].rotation=270;
+     assert(!d.verifiedDuoMenuProfile());
+     d.p[1].rotation=0;
+-    uint32_t top[]={1,2,3,4},bot[]={11,12,13,14};
++    uint32_t top[]={1,2,3,4,5,6,7,8},bot[]={11,12,13,14};
+     const uint32_t* screens[]={top,bot};
+-    Damage all[]={{0,0,2,2},{0,0,2,2}},empty[2]={};
++    Damage all[]={{0,0,4,2},{0,0,2,2}},empty[2]={};
+     assert(d.homeCanDraw()&&d.presentHome(screens,all,true)&&queued.size()==2);
+-    const Event oldTop=queued[0];
++    assert(queued[0].crtc==12 && queued[1].crtc==11); // lower CRTC queued before tall upper's scanout
++    assert(((uint32_t*)d.p[0].buf[1].map)[0]==4 && ((uint32_t*)d.p[0].buf[1].map)[7]==5);
++    const Event oldTop=queued[1];
+     const unsigned both=d.independentPendingMask();
+     assert(both==3 && d.verifiedDuoMenuProfile());
+     events.push_back({12,oldTop.fb,oldTop.data}); d.handleEvents();
+@@ -76,6 +79,14 @@
+     assert(d.presentHome(screens,empty,true)&&queued.size()==2);
+     assert(((uint32_t*)d.p[1].buf[0].map)[0]==55);
+     assert(((uint32_t*)d.p[1].buf[0].map)[1]==99);
++    // Opposite timing: while the upper is slow, the bottom remains writable
++    // and queues its newest damage, never reusing the upper's pending BO.
++    emit(d,1);
++    Damage onlyLower[]={{},{1,1,2,2}};
++    bot[3]=111;
++    assert(d.homeCanDraw() && d.independentPendingMask()==1);
++    assert(d.presentHome(screens,onlyLower,true) && d.independentPendingMask()==3);
++    assert(((uint32_t*)d.p[1].buf[1].map)[3]==111);
+     events.push_back(oldTop);
+     for(const auto& q:queued) if(q.crtc==11) events.push_back({12,q.fb,q.data});
+     d.handleEvents();
+@@ -91,12 +102,16 @@
+     assert(!d.flipPending());
+ 
+     d.homeDisabled=false;
+-    errorCrtc=12;errorCode=EINVAL;
+-    assert(d.presentHome(screens,all,true)); // upper queued before lower refusal
+-    assert(d.homeDisabled && modesets==0 && masters==0 && d.homeFlip.pending(0));
++    errorCrtc=11;errorCode=EINVAL;
++    assert(d.presentHome(screens,all,true)); // native lower already queued before top refusal
++    assert(d.homeDisabled && modesets==0 && masters==0 && d.homeFlip.pending(1));
+     assert(!d.leaveHome(false));
+-    emit(d,0);
++    emit(d,1);
+     assert(d.leaveHome(false)&&modesets==0);
++    errorCrtc=12;
++    d.homeDisabled=false;
++    assert(!d.presentHome(screens,all,true)); // a lower error cannot submit an unrelated stale upper
++    assert(queued.empty() && d.leaveHome(false));
+     errorCrtc=0;errorCode=0;
+     d.homeDisabled=false;assert(d.presentHome(screens,all,true));
+     const int oldfd=d.pollFd();
+--- a/ui/tests/scanout-test.cpp
++++ b/ui/tests/scanout-test.cpp
+@@ -55,5 +55,43 @@
+ 			assert(y == 18 ? (p == 0xff606060 || p == 0xff202020) : (p == 0xffa05050 || p == 0xff502020));
+ 		}
+ 	}
+-	puts("scanout: rotation, scaling, borders, stride and Duo Lite dimensions passed");
++	// Exact real-sized upper path, including full-width tile boundaries, pitch
++	// padding, damage that crosses multiple tiles, and untouched older pixels.
++	for (int rotation : {90, 270}) {
++		constexpr int pw = 1080, ph = 1920, sw = 1707, sh = 960, stride = pw + 17;
++		constexpr uint32_t guard = 0xfaaafaaau, edit = 0xef111111u;
++		std::vector<uint32_t> src((size_t)sw * sh), dst((size_t)stride * ph, guard);
++		for (size_t i = 0; i < src.size(); ++i) src[i] = 0xff000000u | uint32_t(i);
++		const auto px = [&](int x, int y) {
++			int logicalX = (rotation == 270 ? ph - 1 - y : y) * sh / pw;
++			int logicalY = (rotation == 90 ? pw - 1 - x : x) * sh / pw;
++			return std::pair<int,int>{logicalX,logicalY};
++		};
++		assert(banana::fitScanout(reinterpret_cast<uint8_t*>(dst.data()), stride * 4,
++			pw, ph, rotation, src.data(), sw, sh) == size_t(pw * ph));
++		for (int y = 0; y < ph; y++) {
++			for (int x = 0; x < pw; x++) {
++				auto [sx,sy] = px(x,y);
++				assert(dst[(size_t)y * stride + x] == src[(size_t)sy * sw + sx]);
++			}
++			for (int x = pw; x < stride; x++) assert(dst[(size_t)y * stride + x] == guard);
++		}
++		banana::ScanoutRect rect{47,65,381,347};
++		for (int y = rect.y0; y < rect.y1; y++)
++			for (int x = rect.x0; x < rect.x1; x++) src[(size_t)y * sw + x] = edit;
++		const auto changed = banana::fitScanout(reinterpret_cast<uint8_t*>(dst.data()), stride * 4,
++			pw, ph, rotation, src.data(), sw, sh, &rect);
++		size_t actual = 0;
++		for (int y = 0; y < ph; y++) {
++			for (int x = 0; x < pw; x++) {
++				auto [sx,sy] = px(x,y);
++				const auto want = src[(size_t)sy * sw + sx];
++				actual += want == edit;
++				assert(dst[(size_t)y * stride + x] == want);
++			}
++			for (int x = pw; x < stride; x++) assert(dst[(size_t)y * stride + x] == guard);
++		}
++		assert(actual == changed && changed > 64 * 32 && changed < size_t(pw * ph));
++	}
++	puts("scanout: rotation, scaling, borders, stride, Duo Lite dimensions and exact tiled damage passed");
+ }
