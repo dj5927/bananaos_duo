@@ -39,17 +39,17 @@ duolite_ra_controls() {
         fi
         controls_unused=$((controls_unused + 1))
     done
-    # Do not use raw append binds for forced layouts: these also
-    # operate the RetroArch menu. The Duo input patch consumes this
-    # value solely for the built-in pad at the gameplay boundary.
-    case "$(controls_setting face_layout)" in
-        xbox) BANANA_DUOLITE_FACE_LAYOUT=xbox ;;
-        individual) ;;
-        *) BANANA_DUOLITE_FACE_LAYOUT=nintendo ;;
+    # Duo launches games with a separate append config; the menu has a
+    # separate launch path, so apply the global layout here without changing
+    # its controls or the user's persistent RetroArch config/remaps.
+    controls_layout=$(controls_setting face_layout)
+    case "$controls_layout" in
+        xbox) printf 'input_player1_a_btn = "0"\ninput_player1_b_btn = "1"\ninput_player1_x_btn = "3"\ninput_player1_y_btn = "2"\n' >> "$controls_cfg" ;;
+        nintendo) printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\ninput_player1_x_btn = "2"\ninput_player1_y_btn = "3"\n' >> "$controls_cfg" ;;
+        individual|"") ;;
+        *) controls_layout=nintendo; printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\ninput_player1_x_btn = "2"\ninput_player1_y_btn = "3"\n' >> "$controls_cfg" ;;
     esac
-    case "${BANANA_DUOLITE_FACE_LAYOUT:-}" in
-        nintendo|xbox) export BANANA_DUOLITE_FACE_LAYOUT; return 0 ;;
-    esac
+    printf 'run-retroarch-duolite: face layout %s system=%s\n' "$controls_layout" "$controls_system" >&2
 
     # Individual: the historical A/B toggle also flipped X/Y when its
     # independent option did not yet exist. Keep that card behavior.
