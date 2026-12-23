@@ -85,7 +85,7 @@
  	bool shuttingDown = false;	// SIGTERM: rcK (a shutdown or a restart), so the shutdown animation plays
  	double gameEnded = -1e9;
 +	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
-+	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
++	const bool homeDamageTrial = !homeDamage || strcmp(homeDamage, "0") != 0;
 +	bool drawnHomeDamage = false;
  	double quietUntil = 0;	// no frame before this: the last one flipped nothing (see present below)
  	int lastMinute = -1;
