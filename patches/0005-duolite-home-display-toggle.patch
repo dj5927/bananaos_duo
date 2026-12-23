@@ -1,13 +1,14 @@
 --- a/ui/src/main.cpp
 +++ b/ui/src/main.cpp
-@@ -3569,8 +3569,11 @@
+@@ -3569,8 +3569,12 @@
  	double dispRetryAt = 0;	// the panels after a game: opened again until they come back
  	bool shuttingDown = false;	// SIGTERM: rcK (a shutdown or a restart), so the shutdown animation plays
  	double gameEnded = -1e9;
 -	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
 -	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
 +	#ifdef BANANA_DUOLITE_BUILD
-+	const bool duoHomePartialCopy = banana::detectBoard() == "duolite";
++	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
++	const bool duoHomePartialCopy = banana::detectBoard() == "duolite" && (!homeDamage || strcmp(homeDamage, "0") != 0);
 +#else
 +	constexpr bool duoHomePartialCopy = false;
 +#endif
