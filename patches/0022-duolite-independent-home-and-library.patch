@@ -17,7 +17,7 @@
      }
 +    bool Display::verifiedDuoMenuProfile() const
 +    {
-+        return homeAvailable() && p[0].connName == "DSI-1" && p[1].connName == "DP-1" && p[1].rotation == 0;
++        return homeAvailable() && p[0].conn && p[1].conn && p[1].rotation == 0;
 +    }
      bool Display::homeCanDraw() const
      {
