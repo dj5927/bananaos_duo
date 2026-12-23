@@ -12,7 +12,7 @@
      bool Display::verifiedDuoMenuProfile() const
      {
 -        return homeAvailable() && p[0].connName == "DSI-1" && p[1].connName == "DP-1" && p[1].rotation == 0;
-+        return homeAvailable() && p[1].rotation == 0;
++        return homeAvailable() && p[0].conn && p[1].conn && p[1].rotation == 0;
      }
      bool Display::homeCanDraw() const
 --- a/ui/src/sound.cpp
@@ -28,3 +28,12 @@
 +	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
 +	const bool homeDamageTrial = !homeDamage || strcmp(homeDamage, "0") != 0;
  	bool drawnHomeDamage = false;
+--- a/ui/tests/home-independent-kms-test.cpp
++++ b/ui/tests/home-independent-kms-test.cpp
+@@ -52,7 +52,7 @@
+     }
+     assert(!d.verifiedDuoMenuProfile()); // ambiguous outputs stay paired
+-    d.p[0].connName="DSI-1"; d.p[1].connName="DP-1";
++    d.p[0].conn=1; d.p[1].conn=2;
+     assert(d.verifiedDuoMenuProfile());
+     d.p[1].rotation=270;
