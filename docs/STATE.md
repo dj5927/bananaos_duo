@@ -16,7 +16,9 @@ Stable project rules live in [AGENTS.md](../AGENTS.md), not in this snapshot.
 
 - Branch: `review/duolite-alpha5-ui-input-audio`; version files are both `0.8.0-alpha.5`.
 - The release build cache restores downloads and ccache; its reusable ccache ceiling is now 8 GB (previously 2 GB).
-- No Alpha5 build, device installation, or OTA result is verified yet. The BananaFront versus RetroArch Hardcore behavior remains a user decision. Do not claim device behavior fixed until the user tests the candidate.
+- User chose BananaFront priority; Hardcore authentication may be unavailable for those sessions, while saved global settings remain intact. Explicit selection now bypasses the Hardcore fallback. General RetroAchievements are not a release requirement per the user.
+- Alpha5 enables bounded UI diagnostics on Duo Lite: ALSA open/setup and first-cue acceptance timings, plus per-panel flip interval percentiles and long-gap counts. Physical logs will determine whether these changes resolve the reported delay and uneven scrolling.
+- The exact Alpha5 source checks are being rerun after correcting patch hunk sizes and fixture layering. No Alpha5 firmware build, installation or OTA is verified yet. Do not claim device behavior fixed until the user tests the candidate.
 
 ## Versions and repositories
 
