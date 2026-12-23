@@ -36,9 +36,6 @@
 +        if [ -z "$reason" ]; then
 +            if [ ! -x /usr/bin/bananafront ] || [ ! -x /usr/libexec/banana/run-bananafront ]; then
 +                reason=missing-frontend
-+            elif grep -Eq '^[[:space:]]*cheevos_hardcore_mode_enable[[:space:]]*=[[:space:]]*"?true"?([[:space:]]|$)' \
-+                    /data/retroarch/retroarch.cfg /data/home/.config/retroarch/retroarch.cfg 2>/dev/null; then
-+                reason=hardcore-needs-retroarch
 +            elif [ "${BANANA_TOP:-}" != DSI-1 ] || [ "${BANANA_TOP_ROTATION:-}" != 270 ]; then
 +                reason=wrong-top-geometry
 +            elif [ ! -p "${BANANA_RA_CMD:-}" ]; then
