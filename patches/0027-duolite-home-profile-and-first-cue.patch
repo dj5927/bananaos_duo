@@ -20,3 +20,11 @@
 @@ -191,7 +191,7 @@
 -		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(8000);
 +		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(60000);
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3569,7 +3569,7 @@
+-	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
+-	const bool homeDamageTrial = homeDamage && !strcmp(homeDamage, "1");
++	const char* homeDamage = getenv("BANANA_DUOLITE_HOME_DAMAGE");
++	const bool homeDamageTrial = !homeDamage || strcmp(homeDamage, "0") != 0;
+ 	bool drawnHomeDamage = false;
