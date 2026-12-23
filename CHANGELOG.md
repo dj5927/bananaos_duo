@@ -10,7 +10,7 @@
 ## 0.8.0-alpha.4
 
 - Restore executable mode on the Duo RetroArch runtime wrapper so BananaFront and RetroArch/LeaFront launches can reach their runner.
-- Honor the user's existing explicit BananaFront choice on Duo Lite through the same tested core and display-lease preflight.
+- Honor the user's explicit BananaFront choice even when RetroArch Hardcore is enabled; Hardcore achievements are unavailable for that BananaFront game session.
 - Prime Duo menu audio during UI startup so the first cue and its game handoff do not pay the cold ALSA device-open delay.
 
 
