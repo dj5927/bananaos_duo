@@ -39,7 +39,7 @@ jobs:
             build/work/native-dl/*/*.tar.*
             build/work/native-dl/*/*.zip
             build/work/native-ccache
-          key: duolite-${{ runner.os }}-${{ hashFiles('sources.json', 'overlay/buildroot/**', 'patches/**') }}
+          key: duolite-${{ runner.os }}-${{ hashFiles('sources.json', 'overlay/buildroot/**', 'patches/**', 'scripts/prepare.py') }}
           restore-keys: duolite-${{ runner.os }}-
       - name: Build, verify and package firmware with corresponding sources
         env:
