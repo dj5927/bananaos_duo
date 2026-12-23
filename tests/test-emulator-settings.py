@@ -63,15 +63,16 @@ class EmulatorSettings(unittest.TestCase):
             self.assertIn('input_player1_l2_axis = "+30"', text)
             self.assertIn('input_player1_l3_btn = "32"', text)
             self.assertNotIn('input_player1_r2_', text)  # Game's own overrides default FF.
-            # With forced layouts, ABXY is handled at gameplay input, not in the
-            # temporary config that both RetroArch menus and in-game input read.
-            self.assertEqual(face_layout, 'nintendo')
-            no_face_binds(text)
+            # Forced layouts are scoped to the game append config; the parent environment is cleared.
+            self.assertEqual(face_layout, 'unset')
+            for bind in ('a_btn = "1"', 'b_btn = "0"', 'x_btn = "2"', 'y_btn = "3"'):
+                self.assertIn('input_player1_' + bind, text)
             self.assertTrue(text.startswith('existing_profile = "kept"\n'))
             text, face_layout = run('wii')
             self.assertEqual(commands.read_text(), 'r2 LOAD_STATE\n')  # No stale PSP commands.
-            self.assertEqual(face_layout, 'nintendo')
-            no_face_binds(text)
+            self.assertEqual(face_layout, 'unset')
+            for bind in ('a_btn = "1"', 'b_btn = "0"', 'x_btn = "2"', 'y_btn = "3"'):
+                self.assertIn('input_player1_' + bind, text)
             text, face_layout = run('')
             self.assertFalse(commands.exists())
             self.assertEqual(face_layout, 'unset')  # Parent environment cannot leak into standalone menus.
@@ -79,8 +80,9 @@ class EmulatorSettings(unittest.TestCase):
 
             card.write_bytes(originals[0] + b'face_layout = xbox\n')
             text, face_layout = run('psp')
-            self.assertEqual(face_layout, 'xbox')
-            no_face_binds(text)
+            self.assertEqual(face_layout, 'unset')
+            for bind in ('a_btn = "0"', 'b_btn = "1"', 'x_btn = "3"', 'y_btn = "2"'):
+                self.assertIn('input_player1_' + bind, text)
 
             card.write_bytes(originals[0] + b'face_layout = individual\n')
             text, face_layout = run('psp')
@@ -95,8 +97,9 @@ class EmulatorSettings(unittest.TestCase):
             card.write_text('')
             text, face_layout = run('psp')
             self.assertEqual(commands.read_text(), 'r2 FAST_FORWARD\n')  # Template fallback.
-            self.assertEqual(face_layout, 'nintendo')
-            no_face_binds(text)
+            self.assertEqual(face_layout, 'unset')
+            for bind in ('a_btn = "1"', 'b_btn = "0"', 'x_btn = "2"', 'y_btn = "3"'):
+                self.assertIn('input_player1_' + bind, text)
             self.assertIn('input_player1_r2_axis = "+31"', text)
             self.assertEqual(defaults.read_bytes(), originals[1])
             # The helper must never write the saved card configuration.
