@@ -6,6 +6,7 @@
 - Keep the menu PCM primed through the first minute after startup so the delayed first menu cue does not fall outside the warm window.
 - Apply the forced Nintendo/Xbox face layout in the Duo-only gameplay append config and log the selected layout per system.
 - Increase the reusable compiler cache limit from 2 GB to 8 GB.
+- Emit bounded Duo Lite menu diagnostics for PCM open/setup and first-cue acceptance, plus per-panel frame interval percentiles and long gaps.
 
 ## 0.8.0-alpha.4
 
