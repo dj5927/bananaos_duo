@@ -4,6 +4,20 @@ Last reviewed: **2026-11-24**. This file records a dated snapshot; check GitHub,
 the device and local manifests before assuming a build is installed or published.
 Stable project rules live in [AGENTS.md](../AGENTS.md), not in this snapshot.
 
+## Duo Lite Alpha4 field feedback (2026-12-23)
+
+- Alpha4 prerelease [v0.8.0-alpha.4](https://github.com/dj5927/bananaos_duo/releases/tag/v0.8.0-alpha.4) was published with an OTA update archive and checksums. The user installed it and reported that the BananaOS menu still scrolls unevenly, the BananaFront selection still enters a RetroArch-looking settings/menu path, the Nintendo face layout behaves like Xbox in RetroArch, and the first menu cue remains delayed.
+- The supplied runtime log shows explicit BananaFront test selection falling back with `hardcore-needs-retroarch`; the retained RetroArch Hardcore setting is the immediate routing reason. The same log also contains RetroArch segmentation faults after Mega Drive launches and ALSA sequencer warnings; those warnings are not proof of the crash cause.
+- Alpha4's partial home damage path was disabled by default, and the independent scanout profile required fixed connector names. Both are being corrected in the Alpha5 source candidate.
+- The Duo RetroArch wrapper's environment-based face-layout path did not provide visible evidence of an applied value. Alpha5 writes face binds into its game-only temporary append config and logs the selected system/layout.
+- The Alpha4 audio prime expired after 8 seconds. Alpha5 currently extends that warm window to 60 seconds.
+
+## Alpha5 source candidate in progress
+
+- Branch: `review/duolite-alpha5-ui-input-audio`; version files are both `0.8.0-alpha.5`.
+- The release build cache restores downloads and ccache; its reusable ccache ceiling is now 8 GB (previously 2 GB).
+- No Alpha5 build, device installation, or OTA result is verified yet. The BananaFront versus RetroArch Hardcore behavior remains a user decision. Do not claim device behavior fixed until the user tests the candidate.
+
 ## Versions and repositories
 
 | Item | Verified state |
