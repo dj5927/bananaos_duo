@@ -39,7 +39,7 @@ class EmulatorSettings(unittest.TestCase):
             defaults.write_text('ra_btn_r2.psp = ff\nra_swap_ab.psp = on\n')
             card.write_text('ra_btn_l2.psp = save\nra_btn_r2.psp = game\n'
                             'ra_btn_l3.psp = pause\nra_btn_r3.psp = none\n'
-                            'ra_swap_ab.psp = off\nra_swap_ab.psp = on\n'
+                            'face_layout = nintendo\nra_swap_ab.psp = off\nra_swap_ab.psp = on\n'
                             'ra_btn_r2.wii = load\n')
             originals = (card.read_bytes(), defaults.read_bytes())
 
