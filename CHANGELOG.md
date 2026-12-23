@@ -1,5 +1,12 @@
 # Changes
 
+## 0.8.0-alpha.5
+
+- Enable partial scanout and independent panel updates by default on the verified Duo Lite two-panel profile, without requiring fixed connector names.
+- Keep the menu PCM primed through the first minute after startup so the delayed first menu cue does not fall outside the warm window.
+- Apply the forced Nintendo/Xbox face layout in the Duo-only gameplay append config and log the selected layout per system.
+- Increase the reusable compiler cache limit from 2 GB to 8 GB.
+
 ## 0.8.0-alpha.4
 
 - Restore executable mode on the Duo RetroArch runtime wrapper so BananaFront and RetroArch/LeaFront launches can reach their runner.
