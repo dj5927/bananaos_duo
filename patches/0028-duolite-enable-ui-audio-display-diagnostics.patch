@@ -1,0 +1,9 @@
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -3406,4 +3406,3 @@
+ 
+ 	Display disp;
+-	const bool duoLatencyTrace = banana::detectBoard() == "duolite" &&
+-		access("/run/banana/duo-menu-latency-trial", F_OK) == 0;
++	const bool duoLatencyTrace = banana::detectBoard() == "duolite";
+ 	disp.enableDuoDisplayTrace(duoLatencyTrace);
