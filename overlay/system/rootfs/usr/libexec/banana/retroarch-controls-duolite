@@ -45,17 +45,19 @@ duolite_ra_controls() {
     controls_layout=$(controls_setting face_layout)
     case "$controls_layout" in
         xbox) printf 'input_player1_a_btn = "0"\ninput_player1_b_btn = "1"\ninput_player1_x_btn = "3"\ninput_player1_y_btn = "2"\n' >> "$controls_cfg" ;;
-        nintendo) printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\ninput_player1_x_btn = "2"\ninput_player1_y_btn = "3"\n' >> "$controls_cfg" ;;
-        individual|"") ;;
+        nintendo|"") controls_layout=nintendo; printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\ninput_player1_x_btn = "2"\ninput_player1_y_btn = "3"\n' >> "$controls_cfg" ;;
+        individual) ;;
         *) controls_layout=nintendo; printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\ninput_player1_x_btn = "2"\ninput_player1_y_btn = "3"\n' >> "$controls_cfg" ;;
     esac
     printf 'run-retroarch-duolite: face layout %s system=%s\n' "$controls_layout" "$controls_system" >&2
 
     # Individual: the historical A/B toggle also flipped X/Y when its
     # independent option did not yet exist. Keep that card behavior.
-    controls_ab=$(controls_setting "ra_swap_ab.$controls_system")
-    controls_xy=$(controls_setting "ra_swap_xy.$controls_system")
-    [ -n "$controls_xy" ] || controls_xy=$controls_ab
-    [ "$controls_ab" != on ] || printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\n' >> "$controls_cfg"
-    [ "$controls_xy" != on ] || printf 'input_player1_x_btn = "3"\ninput_player1_y_btn = "2"\n' >> "$controls_cfg"
+    if [ "$controls_layout" = individual ]; then
+        controls_ab=$(controls_setting "ra_swap_ab.$controls_system")
+        controls_xy=$(controls_setting "ra_swap_xy.$controls_system")
+        [ -n "$controls_xy" ] || controls_xy=$controls_ab
+        [ "$controls_ab" != on ] || printf 'input_player1_a_btn = "1"\ninput_player1_b_btn = "0"\n' >> "$controls_cfg"
+        [ "$controls_xy" != on ] || printf 'input_player1_x_btn = "3"\ninput_player1_y_btn = "2"\n' >> "$controls_cfg"
+    fi
 }
