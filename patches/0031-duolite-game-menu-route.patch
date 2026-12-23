@@ -1,0 +1,203 @@
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -31,6 +31,7 @@
+ #include "rpg_volume.h"
+ #include "rpg_projects.h"
+ #include "original_game_menu.h"
++#include "duo-game-menu.h"
+ #include "complink.h"
+ #include "nds/overlay.h"
+ #include "nds/pages_page.h"
+@@ -3606,11 +3607,13 @@
+ 	FetchNotice fetchNotice;
+ 	fetchNotice.check(o.data, nowMs());	// (the jobs finished before the menu started: not news)
+ 	EventNotice events;		// Wi-Fi, Bluetooth headphones, the flight recorder
++	double gameMenuUnavailableUntil = 0;
+ 	int gameNoticeScreen = -1;	// a RetroArch game's panel (gamePanel): the notifications there meanwhile
+ 	// the notification showing, if any (the battery's first)
+ 	auto drawNotice = [&](double t)
+ 	{
+ 		if (low.showing(t)) settingsView.notice(low.title, low.body, low.percent);
++		else if (t < gameMenuUnavailableUntil) settingsView.banner("Game menu unavailable", "The game is still running. Try again.", 2, 0xf4b450);
+ 		else if (bsNotice.showing(t)) settingsView.banner(bsNotice.title, bsNotice.body, bsNotice.sign, bsNotice.accent);
+ 		else if (fetchNotice.showing(t)) settingsView.banner(fetchNotice.title, fetchNotice.body, fetchNotice.sign, fetchNotice.accent);
+ 		else if (events.showing(t)) settingsView.banner(events.title, events.body, events.sign, events.accent);
+@@ -4000,7 +4003,7 @@
+ 	bool mouseOn = false;
+ 	bool keysOn = false;
+ 	int mkxpTextWrite = -1;
+-	auto gamePanel = [&](pid_t pid, int& status, bool& panelReaped, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy)
++	auto gamePanel = [&](pid_t pid, int& status, bool& panelReaped, int gameScreen, int cmdFd, int outFd, const std::string& title, const std::string& sysName, const std::string& projectKey, bool paint, const std::string& cover, bool swanNative, bool settingsBridge, bool easyVmu, bool nativeKyuhachi, bool nativeEasy, bool duoMenuBridge)
+ 	{
+ 		auto markMkxpQuit = [&]() {
+ 			if (gameSysId != "mkxp") return;
+@@ -4042,6 +4045,7 @@
+ 		kyuhachi::FTap kyuhachiF;
+ 		SwanMenuPause swanPause;
+ 		std::string swanReply;
++        DuoGameMenu duoMenu(duoMenuBridge);
+ 		bool bfSettingsOpen=false, bfSettingsAcceptInput=false;
+ 		bool fastForwardSupported=false;
+ 		double nextFastForwardCheck=0, nextTouchQuery=0;
+@@ -4138,6 +4142,7 @@
+ 			settingsView.gameMkxpKeyboard(gameSysId=="mkxp" ? mkxpTextWrite : -1);
+ 			settingsView.gameMouse(mouseOn ? &vmouse : nullptr);
+ 			settingsView.gameOpen(title, sysName, panelScreen, !pspDuoLease && input.hasTouch(panelScreen));
++            settingsView.gameNativeMenu(duoMenu.enabled());
+ 			if(easyVmu) settingsView.easyVmu(vmuPath);
+ 			if (gameSysId=="pc98" && keysOn && mouseOn) settingsView.gameComputerPanel("pc98");
+ 			if (gameSysId=="dos" || gameSysId=="scummvm") {
+@@ -4159,8 +4164,8 @@
+ 		const int pidFd = (int)syscall(SYS_pidfd_open, pid, 0);
+ 		bool linkSeen = false, pipeWarned = false;
+ 		const int offAt = shutdownPercent(o.data);	// (the low-battery notice's: read once a game, not every 100 ms)
+-        bool levelWasShown = false;
+-        bool panelFnHeld = false;
++        bool levelWasShown = false, menuUnavailableWasShown = false;
++        bool panelFnHeld = false, panelMenuKeyHeld = false;
+ 		for (;;)
+ 		{
+ 			pid_t w = waitpid(pid, &status, WNOHANG);
+@@ -4180,16 +4185,29 @@
+ 				constexpr char query[]="BANANA_GET_FAST_FORWARD\n";
+ 				(void)::write(cmdFd,query,sizeof query-1);
+ 			}
+-            if (settingsView.takeGameMenuRequest()) {
++            if (settingsView.takeGameMenuRequest()) duoMenu.request(t);
++            const auto menuAction = duoMenu.take(t);
++            if (menuAction != DuoGameMenu::Wait) {
+                 bottomIdle.activity(t);
+-                if (!originalGameMenu(disp, be, input, pid, cmdFd, outFd, gameRomPath, sigPipe[0])) {
+-                    logf("original menu unavailable: using RetroArch fallback");
+-                    pipeWrite(cmdFd, "MENU_TOGGLE\n", 12);
++                bool ok = false;
++                if (menuAction == DuoGameMenu::OpenBananaFront)
++                    ok = swanSend(DuoGameMenu::openCommand);
++                else if (menuAction == DuoGameMenu::OpenRetroArchHost) {
++                    ok = originalGameMenu(disp, be, input, pid, cmdFd, outFd, gameRomPath, sigPipe[0], pidFd);
++                    panelFnHeld = panelMenuKeyHeld = false;
++                    be.invalidate();
+                 }
+-                panelFnHeld = false;
+-                bottomIdle.activity(nowMs());
+-                be.invalidate(); want = true;
++                if (!ok) {
++                    logf("Duo game menu unavailable (route %d); not opening another frontend menu", int(menuAction));
++                    gameMenuUnavailableUntil = nowMs() + 1800;
++                } else gameMenuUnavailableUntil = 0;
++                t = nowMs();
++                bottomIdle.activity(t);
++                want = true;
+             }
++            const bool menuUnavailableShowing = t < gameMenuUnavailableUntil;
++            if (menuUnavailableShowing != menuUnavailableWasShown) want = true;
++            menuUnavailableWasShown = menuUnavailableShowing;
+ 			bottomIdle.tick(t);	// the bottom game panel dims on its own idle timer too (the game is on the other)
+ 			bool showingLevel = osdUntil > t;
+ 			if (showingLevel || levelWasShown) want = true;
+@@ -4440,6 +4458,8 @@
+ 						while((nl=swanReply.find('\n'))!=std::string::npos) {
+ 							auto line=swanReply.substr(0,nl);
+ 							swanReply.erase(0,nl+1);
++                            if (duoMenu.route(line)) { logf("Duo menu: %s", line.c_str()); continue; }
++                            if (duoMenu.frontendRequest(line)) { duoMenu.request(nowMs()); continue; }
+                             constexpr const char* bridgeOpen="BANANA_GAME_SETTINGS_OPEN ";
+                             if(settingsBridge && line.rfind(bridgeOpen,0)==0) {
+                                 if (parental::on(o.data)) { swanSend("BANANA_GAME_SETTINGS_CLOSE\n"); continue; }
+@@ -4490,11 +4510,15 @@
+ 					{
+ 						// the buttons are the game's; F and a Companion button (the back button's job by default) also
+ 						// switch the panel between its menu and the companion
+-                        if (ev.type == InputEvent::PRESS || ev.type == InputEvent::RELEASE) {
+-                            if (ev.code == BTN_MODE) panelFnHeld = ev.type == InputEvent::PRESS;
+-                            if (panelFnHeld && ev.code == BTN_NORTH && ev.type == InputEvent::PRESS) {
+-                                std::lock_guard<std::mutex> l(worker.uiLock);
+-                                settingsView.gameMenuRequest(); want = true; return;
++                        if (duoMenu.physical() && (ev.type == InputEvent::PRESS || ev.type == InputEvent::RELEASE)) {
++                            if (ev.key == Key::MENU) panelFnHeld = ev.type == InputEvent::PRESS;
++                            if (ev.code == BTN_NORTH) {
++                                const bool down = ev.type == InputEvent::PRESS;
++                                if (panelFnHeld && down && !panelMenuKeyHeld) {
++                                    panelMenuKeyHeld = true;
++                                    duoMenu.request(nowMs()); want = true; return;
++                                }
++                                panelMenuKeyHeld = down;
+                             }
+                         }
+ 						if (ev.type == InputEvent::PRESS)
+@@ -4629,6 +4653,7 @@
+ 		if (nativeControl) { if(paint) disp.rpgMenuClose(); unlink(pausePath.c_str()); unlink(launchStatusPath.c_str()); }
+ 		if(easyVmu) { unlink(vmuPath.c_str()); unlink((vmuPath+".tmp").c_str()); }
+ 		gameNoticeScreen = -1;
++        gameMenuUnavailableUntil = 0;
+ 		osdScreen = 0;
+ 		if (gbaHost)
+ 		{
+@@ -4932,7 +4957,9 @@
+         // BananaFront signals its paused Quick Settings from the same stdout
+         // pipe as the companion. No lease/panel means no bridge capability.
+         const bool settingsBridge=panel && ra && !nativeRpg && !nativeScumm && !nativeEasy && !wantsSwan;
+-		if (pkOn || gcOn || (wantsSwanPanel && panel) || (nativeKyuhachi && panel) || settingsBridge)
++        const bool duoMenuBridge=duoBoard && panel && ra && !nativeRpg && !nativeScumm &&
++            !nativeEasy && !nativeKyuhachi && !wantsSwanPanel;
++		if (pkOn || gcOn || (wantsSwanPanel && panel) || (nativeKyuhachi && panel) || settingsBridge || duoMenuBridge)
+ 		{
+ 			unlink(OUT);
+ 			if (mkfifo(OUT, 0600) == 0) outFd = ::open(OUT, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+@@ -4942,7 +4969,7 @@
+ 				gameComp.game()->translation.empty() ? "" : ", words from ", gameComp.game()->translation.c_str());
+ 		}
+ 		const bool swanNative=panel && (nativeScumm || (wantsSwanPanel && outFd>=0));
+-		if(wantsSwan) logf("SwanStation: OpenGL via RetroArch, %s menu",swanNative?"Banana":"RetroArch RGUI");
++		if(wantsSwan) logf("SwanStation: OpenGL via RetroArch, %s menu",swanNative || duoMenuBridge?"Banana":"RetroArch RGUI");
+ 		// the DS Pokémon companion (alpha; settings.conf nds_companion): no panel of its own beside a DS game, so its
+ 		// pages go to BananaDS through the companion overlay (nds/overlay.h), which BananaDS shows on the bottom screen
+ 		// when its icon is tapped. test: the overlay's test page for any DS game (the overlay's own checks and cost
+@@ -5119,6 +5146,8 @@
+ 			const auto disc=sd.id=="psp"?banana::readPspDiscId(rom):"";
+ 			if(!disc.empty()) setenv("BANANA_PSP_DISC_ID",disc.c_str(),1);
+ 			else unsetenv("BANANA_PSP_DISC_ID");
++            if (duoMenuBridge && outFd >= 0) setenv("BANANA_DUO_MENU_HOST","1",1);
++            else unsetenv("BANANA_DUO_MENU_HOST");
+ 			if(swanNative && wantsSwan) setenv("BANANA_SWAN_MENU","1",1);
+ 			else unsetenv("BANANA_SWAN_MENU");
+ 			if ((nativeRpg && panel) || nativePort || nativeEasy) {
+@@ -5195,7 +5224,7 @@
+ 			}
+ 			if (panel || nativePort || nativeEasy)
+ 			{
+-				gamePanel(pid, status, panelReaped, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy);
++				gamePanel(pid, status, panelReaped, gameScreen, cmdFd, outFd, gameTitle, sd.name, gameKey, panel, gameBox, swanNative, settingsBridge && outFd>=0, dcBananaVmu && panel, nativeKyuhachi, nativeEasy, duoMenuBridge);
+ 			}
+ 			else if (ndsPage)
+ 			{
+--- a/ui/src/settings.h
++++ b/ui/src/settings.h
+@@ -181,6 +181,7 @@
+             clearPc98Touch();kyuhachiDirectTap=on;return true;
+         }
+ 		void gameMenuRequest();
++        void gameNativeMenu(bool enabled) { gNativeMenu = enabled; gMenuRequested = false; }
+         bool takeGameMenuRequest() { bool v = gMenuRequested; gMenuRequested = false; return v; }
+ 		GameAction gameTouch(float x, float y, bool down);	// device px on the panel's screen
+ 		GameAction saTopTouch(float x,float y,bool down);
+--- a/ui/src/settings_gamepanel.cpp
++++ b/ui/src/settings_gamepanel.cpp
+@@ -410,8 +410,7 @@
+ 		// Settings > Other systems > Second screen > Game panel theme > Dark (#75): the panel in the dark palette under a
+ 		// light theme, for this game; gameClose puts the theme back before the menu is drawn again
+ 		if (light && getConfValue(data + "/settings.conf", "retroarch_panel_theme", "theme") == "dark") { setVariant("dark"); gPanelDark = true; }
+-        std::string board; std::ifstream("/etc/banana/board") >> board;
+-        gNativeMenu = board == "duolite"; gMenuRequested = false;
++        gameNativeMenu(false);
+ 		gFlash = gDown = -1; gSeen = -1; awardsSeen = 0; wake = false;
+ 		gLibretroFast = false;
+ 		gCombinedOpen = gCombinedSymbols = false; gCombinedDown = -1;
+@@ -674,6 +673,7 @@
+ 
+ 	void Settings::gameClose()
+ 	{
++        gameNativeMenu(false);
+ 		clearPc98Touch();
+ 		gSwanNative=gSwanMenu=gSwanOptions=false;
+ 		kyuhachiAction=kyuhachiAfterSave=G_NONE; kyuhachiConfirm=0;

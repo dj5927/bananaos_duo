@@ -1,0 +1,64 @@
+--- a/src/frontend.h
++++ b/src/frontend.h
+@@ -20,6 +20,7 @@
+ void frontend_menu_closed(void);
+ void bf_border_menu_init(void);
+ void frontend_overlay_pause(bool p);        // before the core is closed
++void bf_menu_request_open(void);  // idempotent host touch request
+ void frontend_menu(void);        // F + X, MENU_TOGGLE
+ void frontend_screenshot(void);
+ void frontend_panel_grab(void);  // GRAB_PANEL: the game plane as shown (after the shader)  // F + SELECT, SCREENSHOT
+--- a/src/main.c
++++ b/src/main.c
+@@ -492,6 +492,16 @@
+ static char cmd_buf[4096];
+ static size_t cmd_len;
+ static FILE* reply_out;
++static bool duo_menu_host;
++
++static bool duo_menu_transport(void)
++{
++    const char* host = getenv("BANANA_DUO_MENU_HOST");
++    struct stat in, out;
++    return host && !strcmp(host, "1") && cmd_fd >= 0 && reply_out &&
++        !fstat(cmd_fd, &in) && S_ISFIFO(in.st_mode) &&
++        !fstat(fileno(reply_out), &out) && S_ISFIFO(out.st_mode);
++}
+ 
+ static void read_memory(const char* arg)
+ {
+@@ -560,6 +570,8 @@
+         }
+     }
+     else if (!strcmp(w, "PAUSE_TOGGLE")) paused = !paused;
++    else if (!strcmp(line, "BANANA_DUO_MENU_OPEN") && duo_menu_host)
++        bf_menu_request_open();
+     else if (!strcmp(w, "MENU_TOGGLE")) frontend_menu();
+     else if (!strcmp(w, "BANANA_GAME_SETTINGS_ACK")) bf_game_settings_ack(true);
+     else if (!strcmp(w, "BANANA_GAME_SETTINGS_CLOSE")) bf_game_settings_ack(false);
+@@ -834,6 +846,11 @@
+         fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+     }
+     reply_out = stdout;
++    duo_menu_host = duo_menu_transport();
++    if (duo_menu_host) {
++        fputs("BANANA_DUO_MENU_ROUTE BANANAFRONT\n", reply_out);
++        fflush(reply_out);
++    }
+ 
+     if (A.resume_load) bf_state_load(-1);
+     bf_log("running: %.3f fps game on a %.3f Hz panel (%s), started in %.0f ms (core %.0f, game %.0f, panel %.0f, "
+--- a/src/menu_host.c
++++ b/src/menu_host.c
+@@ -303,6 +303,11 @@
+ }
+ 
+ static bool inited, open_req;
++
++void bf_menu_request_open(void)
++{
++    if (!menu_open) open_req = true;
++}
+ 
+ // F + X, F alone, MENU_TOGGLE: asked here, opened by main's loop between frames (never from inside the command
+ // reader or the input reader, which the menu's own loop calls again); asked while open: it closes
