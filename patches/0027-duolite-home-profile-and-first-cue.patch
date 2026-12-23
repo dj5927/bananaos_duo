@@ -5,11 +5,6 @@
 -	constexpr bool duoHomePartialCopy = false;
 +	constexpr bool duoHomePartialCopy = true;
  #endif
---- a/ui/src/sound.cpp
-+++ b/ui/src/sound.cpp
-@@ -191,1 +191,1 @@
--		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(8000);
-+		constexpr auto PRIME_WINDOW = std::chrono::milliseconds(60000);
 --- a/ui/tests/home-independent-kms-test.cpp
 +++ b/ui/tests/home-independent-kms-test.cpp
 @@ -52,5 +52,5 @@
