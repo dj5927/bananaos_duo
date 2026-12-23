@@ -1,6 +1,6 @@
 --- a/ui/src/main.cpp
 +++ b/ui/src/main.cpp
-@@ -3406,4 +3406,3 @@
+@@ -3406,5 +3406,4 @@
  
  	Display disp;
 -	const bool duoLatencyTrace = banana::detectBoard() == "duolite" &&
